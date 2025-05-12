@@ -466,7 +466,7 @@ func SaveTCPPackets(conn driver.Conn, tcpQueue chan (TcpPacket)) {
 			packet.TTL,
 			packet.Protocol,
 			// REMOVED Checksum due to compression
-			packet.Checksum,
+			// packet.Checksum,
 
 			//Start of the TCP header
 			packet.SrcPort,
@@ -484,7 +484,7 @@ func SaveTCPPackets(conn driver.Conn, tcpQueue chan (TcpPacket)) {
 			packet.CWR,
 			packet.NS,
 			packet.Window,
-			packet.TCPChecksum,
+			// packet.TCPChecksum,
 			packet.Urgent,
 			packet.Options,
 			packet.Payload,

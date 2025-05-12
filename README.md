@@ -43,7 +43,7 @@ docker exec -it clickhouse-server clickhouse-client --user hackinglab --password
 Paste this into the ClickHouse client:
 
 ```sql
-CREATE TABLE tcppackets (timestamp DateTime64(3), src_ip UInt32, dst_ip UInt32, ihl UInt8, tos UInt8, length UInt16, ip_id UInt16, flags UInt8, frag_offset UInt16, ttl UInt8, protocol UInt8, checksum UInt16, src_port UInt16, dst_port UInt16, seq UInt32, ack UInt32, data_offset UInt8, fin Boolean, syn Boolean, rst Boolean, psh Boolean, ack_flag Boolean, urg Boolean, ece Boolean, cwr Boolean, ns Boolean, window UInt16, tcp_checksum UInt16, urgent UInt16, options String, payload String) ENGINE = MergeTree() ORDER BY (timestamp, src_ip, dst_ip);
+CREATE TABLE tcppackets (timestamp DateTime64(3), SrcIP UInt32, DstIP UInt32, IHL UInt8, TOS UInt8, Length UInt16, IpId UInt16, Flags UInt8, FragOffset UInt16, TTL UInt8, Protocol UInt8, SrcPort UInt16, DstPort UInt16, Seq UInt32, Ack UInt32, DataOffset UInt8, FIN Boolean, SYN Boolean, RST Boolean, PSH Boolean, ACK Boolean, URG Boolean, ECE Boolean, CWR Boolean, NS Boolean, Window UInt16, Urgent UInt16, Options String, Payload String) ENGINE = MergeTree() ORDER BY (timestamp, SrcIP, DstIP);
 ```
 
 ---
