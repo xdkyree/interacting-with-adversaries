@@ -1,0 +1,93 @@
+version: "3.8"
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_USER: hackinglab
+      CLICKHOUSE_PASSWORD: password
+    networks:
+      - simulation_net
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+  clickhouse-init:
+    image: clickhouse/clickhouse-server
+    depends_on:
+      - clickhouse
+    restart: on-failure
+    entrypoint: >
+      bash -c '
+        echo "Waiting for ClickHouse to be ready...";
+        until clickhouse-client -h clickhouse --user hackinglab --password password --query "SELECT 1"; do
+          sleep 1;
+        done;
+        echo "Creating DB and table...";
+        clickhouse-client -h clickhouse --user hackinglab --password password --query "
+          CREATE DATABASE IF NOT EXISTS views;
+          CREATE TABLE IF NOT EXISTS views.tcppackets (
+            timestamp DateTime64(3),
+            SrcIP UInt32,
+            DstIP UInt32,
+            IHL UInt8,
+            TOS UInt8,
+            Length UInt16,
+            IpId UInt16,
+            Flags UInt8,
+            FragOffset UInt16,
+            TTL UInt8,
+            Protocol UInt8,
+            SrcPort UInt16,
+            DstPort UInt16,
+            Seq UInt32,
+            Ack UInt32,
+            DataOffset UInt8,
+            FIN Boolean,
+            SYN Boolean,
+            RST Boolean,
+            PSH Boolean,
+            ACK Boolean,
+            URG Boolean,
+            ECE Boolean,
+            CWR Boolean,
+            NS Boolean,
+            Window UInt16,
+            Urgent UInt16,
+            Options String,
+            Payload String
+          ) ENGINE = MergeTree()
+          ORDER BY (timestamp, SrcIP, DstIP);
+        ";
+        echo "✅ ClickHouse setup complete!";
+      '
+    networks:
+      - simulation_net
+
+  listener:
+    build: ./listener
+    container_name: listener
+    command:
+      ["./godocker", "--interface", "eth0", "--subnet", "192.168.97.0/24"]
+    depends_on:
+      - clickhouse-init
+    networks:
+      - simulation_net
+
+  adversary:
+    build: ./adversary
+    container_name: adversary
+    depends_on:
+      - listener
+    networks:
+      - simulation_net
+
+volumes:
+  clickhouse_data:
+
+networks:
+  simulation_net:
+    driver: bridge

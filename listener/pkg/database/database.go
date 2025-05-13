@@ -5,6 +5,7 @@ import (
 	b64 "encoding/base64"
 	"fmt"
 	"log"
+	"time"
 
 	"synackspoofer/pkg/models" // Assuming models are in this path
 	"synackspoofer/pkg/utils"  // Assuming utils are in this path
@@ -18,7 +19,13 @@ import (
 // Connect establishes a connection to the ClickHouse database.
 func Connect() (driver.Conn, error) {
 	var (
-		ctx       = context.Background()
+		ctx     = context.Background()
+		retries = 5
+		conn    driver.Conn
+		err     error
+	)
+
+	for i := 1; i <= retries; i++ {
 		conn, err = clickhouse.Open(&clickhouse.Options{
 			Addr: []string{utils.GoDotEnvVariable("DATABASE_HOST") + ":" + utils.GoDotEnvVariable("DATABASE_PORT")},
 			Auth: clickhouse.Auth{
@@ -35,26 +42,22 @@ func Connect() (driver.Conn, error) {
 				},
 			},
 			Debugf: func(format string, v ...interface{}) {
-				fmt.Printf(format, v)
+				fmt.Printf(format, v...)
 			},
-			// TLS: &tls.Config{
-			// 	InsecureSkipVerify: true,
-			// },
 		})
-	)
 
-	if err != nil {
-		return nil, err
-	}
-
-	if err := conn.Ping(ctx); err != nil {
-		if exception, ok := err.(*clickhouse.Exception); ok {
-			fmt.Printf("Exception [%d] %s \n%s\n", exception.Code, exception.Message, exception.StackTrace)
+		if err == nil {
+			if err = conn.Ping(ctx); err == nil {
+				fmt.Println("✅ Successfully connected to ClickHouse!")
+				return conn, nil
+			}
 		}
-		return nil, err
+
+		fmt.Printf("⚠️ ClickHouse connection attempt %d/%d failed: %v\n", i, retries, err)
+		time.Sleep(3 * time.Second)
 	}
 
-	return conn, nil
+	return nil, fmt.Errorf("❌ failed to connect to ClickHouse after %d retries: %w", retries, err)
 }
 
 // Query executes a query against the database.
