@@ -33,6 +33,21 @@ func main() {
 		log.Printf("No CSV file specified in .env, using default: %s", csvFilename)
 	}
 
+	// Get packet limit from environment variable, with default fallback
+	packetLimitStr := os.Getenv("PACKET_LIMIT")
+	packetLimit := 0 // 0 means no limit
+	if packetLimitStr != "" {
+		limit, err := strconv.Atoi(packetLimitStr)
+		if err != nil {
+			log.Printf("Warning: Invalid PACKET_LIMIT value '%s', using no limit: %v", packetLimitStr, err)
+		} else {
+			packetLimit = limit
+			log.Printf("Using packet limit: %d", packetLimit)
+		}
+	} else {
+		log.Println("No packet limit specified, will send all packets from the CSV")
+	}
+
 	iface := "eth0"
 	dstIP := net.ParseIP("192.168.97.3") // listener container IP
 	srcIP := net.ParseIP("192.168.97.4") // adversary container IP
@@ -57,7 +72,7 @@ func main() {
 
 	// Process the CSV file and send packets
 	log.Printf("Reading packets from CSV file: %s", csvFilename)
-	err = processCSVAndSendPackets(csvFilename, handle, srcMAC, dstMAC, srcIP, dstIP)
+	err = processCSVAndSendPackets(csvFilename, handle, srcMAC, dstMAC, srcIP, dstIP, packetLimit)
 	if err != nil {
 		log.Fatalf("Error processing CSV and sending packets: %v", err)
 	}
@@ -80,7 +95,7 @@ func parseBool(s string) bool {
 }
 
 // Function to process CSV file and send packets
-func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP) error {
+func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, packetLimit int) error {
 	// Open CSV file
 	csvPath := fmt.Sprintf("./packets/%s", filename)
 	file, err := os.Open(csvPath)
@@ -101,6 +116,12 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 	// Read and process each row
 	packetCount := 0
 	for {
+		// Check if we've reached the packet limit
+		if packetLimit > 0 && packetCount >= packetLimit {
+			log.Printf("Reached packet limit of %d packets", packetLimit)
+			break
+		}
+
 		row, err := reader.Read()
 		if err != nil {
 			if err.Error() == "EOF" {
