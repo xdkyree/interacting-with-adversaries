@@ -1,93 +1,120 @@
 # Hacking-lab-group-1-interacting
 
+Here is some code.
+
+### F.A.Q.
+- What does the code do?
+
+¯\\_(ツ)_/¯
+
+# 🧪 Local Setup Guide (Windows)
+
+Here's how to get everything up and running locally on Windows.
 
 
-## Getting started
+## 🐳 Step 1: Run ClickHouse with Docker
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+First, pull the image:
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
+```bash
+docker pull clickhouse/clickhouse-server
 ```
-cd existing_repo
-git remote add origin https://gitlab.ewi.tudelft.nl/cyber-security-tu-delft/hacking-lab-group-1-interacting.git
-git branch -M main
-git push -uf origin main
+
+Then run the container:
+
+```bash
+docker run -d --name clickhouse-server -p 8123:8123 -p 9000:9000 -e CLICKHOUSE_DB=views -e CLICKHOUSE_USER=hackinglab -e CLICKHOUSE_PASSWORD=password clickhouse/clickhouse-server
 ```
 
-## Integrate with your tools
+---
 
-- [ ] [Set up project integrations](https://gitlab.ewi.tudelft.nl/cyber-security-tu-delft/hacking-lab-group-1-interacting/-/settings/integrations)
+## 💻 Step 2: Open the ClickHouse Client
 
-## Collaborate with your team
+Hop into the container like this:
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```bash
+docker exec -it clickhouse-server clickhouse-client --user hackinglab --password password --database views
+```
 
-## Test and Deploy
+---
 
-Use the built-in continuous integration in GitLab.
+## 🛠️ Step 3: Set Up the Database
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+Paste this into the ClickHouse client:
 
-***
+```sql
+CREATE TABLE tcppackets (timestamp DateTime64(3), SrcIP UInt32, DstIP UInt32, IHL UInt8, TOS UInt8, Length UInt16, IpId UInt16, Flags UInt8, FragOffset UInt16, TTL UInt8, Protocol UInt8, SrcPort UInt16, DstPort UInt16, Seq UInt32, Ack UInt32, DataOffset UInt8, FIN Boolean, SYN Boolean, RST Boolean, PSH Boolean, ACK Boolean, URG Boolean, ECE Boolean, CWR Boolean, NS Boolean, Window UInt16, Urgent UInt16, Options String, Payload String) ENGINE = MergeTree() ORDER BY (timestamp, SrcIP, DstIP);
+```
 
-# Editing this README
+---
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## ✅ Step 4: Test It’s Working
 
-## Suggestions for a good README
+You can quickly test with this:
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+```bash
+docker exec -it clickhouse-server clickhouse-client --user hackinglab --password password --database views --query "SELECT 1"
+```
+This should return `1` if everything works.
 
-## Name
-Choose a self-explaining name for your project.
+---
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## ⚙️ .env File Setup
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Make a `.env` file in your project folder:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+```env
+DATABASE_HOST=localhost
+DATABASE_PORT=9000
+DATABASE=views
+DATABASE_USER=hackinglab
+DATABASE_PASSWORD=password
+DATABASE_CLIENT_NAME=synackspoofer
+VERSION=1.0.0
+```
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+---
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## 🌐 Find Your Network Interface
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+If you need to find your network interface, use this Go script:
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+```go
+package main
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+import (
+    "fmt"
+    "log"
+    "github.com/google/gopacket/pcap"
+)
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+func main() {
+    devices, err := pcap.FindAllDevs()
+    if err != nil {
+        log.Fatal(err)
+    }
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+    fmt.Println("Devices found:")
+    for _, device := range devices {
+        fmt.Println("\nName: ", device.Name)
+        fmt.Println("Description: ", device.Description)
+        fmt.Println("Devices addresses: ", device.Description)
+        for _, address := range device.Addresses {
+            fmt.Println("- IP address: ", address.IP)
+            fmt.Println("- Subnet mask: ", address.Netmask)
+        }
+    }
+}
+```
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+---
 
-## License
-For open source projects, say how it is licensed.
+## 🚀 Run the App
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Once you find your Wi-Fi interface (something like `\Device\NPF_{GUID}`), run:
+
+```bash
+go run cmd\main.go --interface "\Device\NPF_{GUID}" --subnet "192.168.1.0/24"
+```
+
+Replace the interface and subnet with your actual values.
