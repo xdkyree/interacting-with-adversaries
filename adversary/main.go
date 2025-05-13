@@ -1,31 +1,41 @@
 package main
 
 import (
+	"encoding/base64"
+	"encoding/csv"
+	"fmt"
 	"log"
 	"net"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
+	"github.com/joho/godotenv"
 )
 
 func main() {
 	time.Sleep(10 * time.Second) // wait for listener to be up
 
+	// Load environment variables from .env file
+	err := godotenv.Load()
+	if err != nil {
+		log.Println("Warning: Error loading .env file:", err)
+	}
+
+	// Get CSV filename from environment variable, with default fallback
+	csvFilename := os.Getenv("PACKET_CSV_FILE")
+	if csvFilename == "" {
+		csvFilename = "ack_packets_22.csv" // Default filename if not specified
+		log.Printf("No CSV file specified in .env, using default: %s", csvFilename)
+	}
+
 	iface := "eth0"
 	dstIP := net.ParseIP("192.168.97.3") // listener container IP
 	srcIP := net.ParseIP("192.168.97.4") // adversary container IP
-
-	dstPort := layers.TCPPort(12345) // any port
-	srcPort := layers.TCPPort(44444) // any port
-
-	// Open raw socket
-	handle, err := pcap.OpenLive(iface, 65536, false, pcap.BlockForever)
-	if err != nil {
-		log.Fatalf("Error opening interface %s: %v", iface, err)
-	}
-	defer handle.Close()
 
 	// Get source MAC address
 	srcMAC, err := getInterfaceMAC(iface)
@@ -38,50 +48,21 @@ func main() {
 	// Use Docker-style MAC for destination (192.168.97.3)
 	dstMAC := net.HardwareAddr{0x02, 0x42, 0xc0, 0xa8, 0x61, 0x03}
 
-	// Build Ethernet layer
-	ethLayer := &layers.Ethernet{
-		SrcMAC:       srcMAC,
-		DstMAC:       dstMAC,
-		EthernetType: layers.EthernetTypeIPv4,
-	}
-
-	// Build IPv4 layer
-	ipLayer := &layers.IPv4{
-		Version:  4,
-		TTL:      64,
-		SrcIP:    srcIP,
-		DstIP:    dstIP,
-		Protocol: layers.IPProtocolTCP,
-	}
-
-	// Build TCP SYN layer
-	tcpLayer := &layers.TCP{
-		SrcPort: srcPort,
-		DstPort: dstPort,
-		Seq:     1105024978,
-		SYN:     true,
-		Window:  14600,
-	}
-	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
-
-	// Serialize layers - including the new Ethernet layer
-	buffer := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{
-		ComputeChecksums: true,
-		FixLengths:       true,
-	}
-	err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer)
+	// Open raw socket
+	handle, err := pcap.OpenLive(iface, 65536, false, pcap.BlockForever)
 	if err != nil {
-		log.Fatalf("Failed to serialize packet: %v", err)
+		log.Fatalf("Error opening interface %s: %v", iface, err)
 	}
+	defer handle.Close()
 
-	// Send packet
-	err = handle.WritePacketData(buffer.Bytes())
+	// Process the CSV file and send packets
+	log.Printf("Reading packets from CSV file: %s", csvFilename)
+	err = processCSVAndSendPackets(csvFilename, handle, srcMAC, dstMAC, srcIP, dstIP)
 	if err != nil {
-		log.Fatalf("Failed to send packet: %v", err)
+		log.Fatalf("Error processing CSV and sending packets: %v", err)
 	}
 
-	log.Println("✅ SYN packet sent to listener")
+	log.Println("✅ All packets from CSV file sent to listener")
 }
 
 // Helper function to get MAC address for an interface
@@ -91,4 +72,165 @@ func getInterfaceMAC(ifaceName string) (net.HardwareAddr, error) {
 		return nil, err
 	}
 	return iface.HardwareAddr, nil
+}
+
+// Function to parse boolean value from string
+func parseBool(s string) bool {
+	return strings.ToLower(s) == "true"
+}
+
+// Function to process CSV file and send packets
+func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP) error {
+	// Open CSV file
+	csvPath := fmt.Sprintf("./packets/%s", filename)
+	file, err := os.Open(csvPath)
+	if err != nil {
+		return fmt.Errorf("failed to open CSV file: %v", err)
+	}
+	defer file.Close()
+
+	// Create CSV reader
+	reader := csv.NewReader(file)
+
+	// Read header row
+	_, err = reader.Read()
+	if err != nil {
+		return fmt.Errorf("failed to read CSV header: %v", err)
+	}
+
+	// Read and process each row
+	packetCount := 0
+	for {
+		row, err := reader.Read()
+		if err != nil {
+			if err.Error() == "EOF" {
+				break
+			}
+			return fmt.Errorf("error reading CSV row: %v", err)
+		}
+
+		if len(row) < 29 {
+			return fmt.Errorf("invalid CSV row format, expected at least 29 columns")
+		}
+
+		// Parse packet data (ignoring rn column and using our own IPs)
+		srcPort, err := strconv.ParseUint(row[11], 10, 16)
+		if err != nil {
+			return fmt.Errorf("error parsing source port: %v", err)
+		}
+
+		dstPort, err := strconv.ParseUint(row[12], 10, 16)
+		if err != nil {
+			return fmt.Errorf("error parsing destination port: %v", err)
+		}
+
+		seq, err := strconv.ParseUint(row[13], 10, 32)
+		if err != nil {
+			return fmt.Errorf("error parsing sequence number: %v", err)
+		}
+
+		ack, err := strconv.ParseUint(row[14], 10, 32)
+		if err != nil {
+			return fmt.Errorf("error parsing acknowledgment number: %v", err)
+		}
+
+		// Parse TCP flags
+		fin := parseBool(row[15])
+		syn := parseBool(row[16])
+		rst := parseBool(row[17])
+		psh := parseBool(row[18])
+		ack_flag := parseBool(row[19])
+		urg := parseBool(row[20])
+		ece := parseBool(row[21])
+		cwr := parseBool(row[22])
+		ns := parseBool(row[23])
+
+		window, err := strconv.ParseUint(row[24], 10, 16)
+		if err != nil {
+			window = 14600 // Default window size
+		}
+
+		// Get payload (base64 encoded)
+		var payload []byte
+		if row[27] != "[]" && row[27] != "" {
+			// Remove the '+b' prefix if present
+			payloadStr := row[27]
+			if strings.HasPrefix(payloadStr, "+b") {
+				payloadStr = payloadStr[2:]
+			}
+
+			// Decode base64
+			payload, err = base64.StdEncoding.DecodeString(payloadStr)
+			if err != nil {
+				log.Printf("Warning: Failed to decode payload (%s): %v", row[27], err)
+				payload = []byte{}
+			}
+		}
+
+		// Build Ethernet layer
+		ethLayer := &layers.Ethernet{
+			SrcMAC:       srcMAC,
+			DstMAC:       dstMAC,
+			EthernetType: layers.EthernetTypeIPv4,
+		}
+
+		// Build IPv4 layer
+		ipLayer := &layers.IPv4{
+			Version:  4,
+			TTL:      64,
+			SrcIP:    srcIP,
+			DstIP:    dstIP,
+			Protocol: layers.IPProtocolTCP,
+		}
+
+		// Build TCP layer
+		tcpLayer := &layers.TCP{
+			SrcPort: layers.TCPPort(srcPort),
+			DstPort: layers.TCPPort(dstPort),
+			Seq:     uint32(seq),
+			Ack:     uint32(ack),
+			FIN:     fin,
+			SYN:     syn,
+			RST:     rst,
+			PSH:     psh,
+			ACK:     ack_flag,
+			URG:     urg,
+			ECE:     ece,
+			CWR:     cwr,
+			NS:      ns,
+			Window:  uint16(window),
+		}
+
+		// Set payload if available
+		if len(payload) > 0 {
+			tcpLayer.Payload = payload
+		}
+		tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+		// Serialize layers
+		buffer := gopacket.NewSerializeBuffer()
+		opts := gopacket.SerializeOptions{
+			ComputeChecksums: true,
+			FixLengths:       true,
+		}
+
+		err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer)
+		if err != nil {
+			return fmt.Errorf("failed to serialize packet: %v", err)
+		}
+
+		// Send packet
+		err = handle.WritePacketData(buffer.Bytes())
+		if err != nil {
+			return fmt.Errorf("failed to send packet: %v", err)
+		}
+
+		packetCount++
+
+		// Add a small delay between packets
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	log.Printf("Sent %d packets from CSV file", packetCount)
+	return nil
 }
