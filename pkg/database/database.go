@@ -1,0 +1,210 @@
+package database
+
+import (
+	"context"
+	b64 "encoding/base64"
+	"fmt"
+	"log"
+
+	"synackspoofer/pkg/models" // Assuming models are in this path
+	"synackspoofer/pkg/utils"  // Assuming utils are in this path
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+)
+
+// Connect establishes a connection to the ClickHouse database.
+func Connect() (driver.Conn, error) {
+	var (
+		ctx       = context.Background()
+		conn, err = clickhouse.Open(&clickhouse.Options{
+			Addr: []string{utils.GoDotEnvVariable("DATABASE_HOST") + ":" + utils.GoDotEnvVariable("DATABASE_PORT")},
+			Auth: clickhouse.Auth{
+				Database: utils.GoDotEnvVariable("DATABASE"),
+				Username: utils.GoDotEnvVariable("DATABASE_USER"),
+				Password: utils.GoDotEnvVariable("DATABASE_PASSWORD"),
+			},
+			ClientInfo: clickhouse.ClientInfo{
+				Products: []struct {
+					Name    string
+					Version string
+				}{
+					{Name: utils.GoDotEnvVariable("DATABASE_CLIENT_NAME"), Version: utils.GoDotEnvVariable("VERSION")},
+				},
+			},
+			Debugf: func(format string, v ...interface{}) {
+				fmt.Printf(format, v)
+			},
+			// TLS: &tls.Config{
+			// 	InsecureSkipVerify: true,
+			// },
+		})
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err := conn.Ping(ctx); err != nil {
+		if exception, ok := err.(*clickhouse.Exception); ok {
+			fmt.Printf("Exception [%d] %s \n%s\n", exception.Code, exception.Message, exception.StackTrace)
+		}
+		return nil, err
+	}
+
+	return conn, nil
+}
+
+// Query executes a query against the database.
+func Query(conn driver.Conn, query string) (driver.Rows, error) {
+	ctx := context.Background()
+	rows, err := conn.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ProcessAndQueuePacketForDB extracts information from a gopacket.Packet,
+// converts it into a models.TcpPacket, and sends it to the tcpQueue for database saving.
+func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.TcpPacket)) {
+	timestamp := packet.Metadata().Timestamp.Unix() * 1000
+	// Get IP layer
+	ipLayer := packet.Layer(layers.LayerTypeIPv4)
+
+	if ipLayer != nil {
+		ip, _ := ipLayer.(*layers.IPv4)
+
+		var ippacket models.IpPacket
+		ippacket.Timestamp = timestamp
+		ippacket.SrcIP = utils.Ip2int(ip.SrcIP)
+		ippacket.DstIP = utils.Ip2int(ip.DstIP)
+		ippacket.IHL = ip.IHL
+		ippacket.TOS = ip.TOS
+		ippacket.Length = ip.Length
+		ippacket.IpId = ip.Id
+		ippacket.Flags = uint8(ip.Flags)
+		ippacket.FragOffset = ip.FragOffset
+		ippacket.TTL = ip.TTL
+		ippacket.Protocol = uint8(ip.Protocol)
+		ippacket.Checksum = ip.Checksum
+
+		// Let's see the type of the packet
+		tcpLayer := packet.Layer(layers.LayerTypeTCP)
+
+		if tcpLayer != nil {
+			tcp, _ := tcpLayer.(*layers.TCP)
+
+			var tcppacket models.TcpPacket
+
+			// Save IP header to packet
+			tcppacket.IpPacket = ippacket
+
+			// Save TCP header to Packet
+			tcppacket.SrcPort = uint16(tcp.SrcPort)
+			tcppacket.DstPort = uint16(tcp.DstPort)
+			tcppacket.Seq = tcp.Seq
+			tcppacket.Ack = tcp.Ack
+			tcppacket.DataOffset = tcp.DataOffset
+			tcppacket.SYN = tcp.SYN
+			tcppacket.ACK = tcp.ACK
+			tcppacket.RST = tcp.RST
+			tcppacket.FIN = tcp.FIN
+			tcppacket.PSH = tcp.PSH
+			tcppacket.URG = tcp.URG
+			tcppacket.ECE = tcp.ECE
+			tcppacket.CWR = tcp.CWR
+			tcppacket.NS = tcp.NS
+			tcppacket.Window = tcp.Window
+			tcppacket.TCPChecksum = tcp.Checksum // Renamed from Checksum in original struct to avoid conflict with IpPacket.Checksum
+			tcppacket.Urgent = tcp.Urgent
+			tcppacket.Options = utils.SerializeTCPOptions(tcp.Options)
+
+			tcppacket.Payload = b64.StdEncoding.EncodeToString(tcp.Payload)
+
+			tcpQueue <- tcppacket
+		}
+	}
+}
+
+func prepareTCPBatch(conn driver.Conn) (driver.Batch, error) {
+	ctx := context.Background()
+	return conn.PrepareBatch(ctx, "INSERT INTO tcppackets", driver.WithReleaseConnection())
+}
+
+// SaveTCPPackets continuously reads from tcpQueue and batches packets for insertion into the database.
+func SaveTCPPackets(conn driver.Conn, tcpQueue chan (models.TcpPacket)) {
+	tcpbatch, err := prepareTCPBatch(conn)
+	if err != nil {
+		log.Panicf("Failed to prepare TCP batch: %v", err)
+	}
+
+	fmt.Println("TCP batch created for database saving...")
+
+	tcppackets := 0
+	save := false
+	for {
+		if tcppackets >= 50000 || save {
+			fmt.Println("Saving packets to database...")
+			err = tcpbatch.Send()
+			if err != nil {
+				fmt.Printf("Error sending TCP batch to database: %v\n", err)
+			}
+			tcpbatch, err = prepareTCPBatch(conn) // Re-prepare batch for next set
+			if err != nil {
+				log.Panicf("Failed to re-prepare TCP batch: %v", err)
+			}
+			tcppackets = 0
+			save = false
+		}
+
+		// Blocking call to receive from the queue
+		packet := <-tcpQueue
+		if packet.Flush {
+			save = true
+			continue
+		}
+		err = tcpbatch.Append(
+			packet.Timestamp,
+			// IP Header
+			packet.SrcIP,
+			packet.DstIP,
+			packet.IHL,
+			packet.TOS,
+			packet.Length,
+			packet.IpId,
+			packet.Flags,
+			packet.FragOffset,
+			packet.TTL,
+			packet.Protocol,
+			// IP Checksum is part of IpPacket, but was commented out in original main.go's SaveTCPPackets Append call
+
+			//Start of the TCP header
+			packet.SrcPort,
+			packet.DstPort,
+			packet.Seq,
+			packet.Ack,
+			packet.DataOffset,
+			packet.FIN,
+			packet.SYN,
+			packet.RST,
+			packet.PSH,
+			packet.ACK,
+			packet.URG,
+			packet.ECE,
+			packet.CWR,
+			packet.NS,
+			packet.Window,
+			// packet.TCPChecksum, // This was also commented out in original main.go's SaveTCPPackets
+			packet.Urgent,
+			packet.Options,
+			packet.Payload,
+		)
+		if err != nil {
+			fmt.Printf("ERROR in batching TCPPacket: %v\n", err)
+		}
+		tcppackets++
+	}
+}
