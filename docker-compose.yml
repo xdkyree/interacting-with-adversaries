@@ -11,7 +11,8 @@ services:
       CLICKHOUSE_USER: hackinglab
       CLICKHOUSE_PASSWORD: password
     networks:
-      - simulation_net
+      clickhouse_net:
+        ipv4_address: 192.168.98.2
     volumes:
       - clickhouse_data:/var/lib/clickhouse
 
@@ -65,7 +66,8 @@ services:
         echo "✅ ClickHouse setup complete!";
       '
     networks:
-      - simulation_net
+      clickhouse_net:
+        ipv4_address: 192.168.98.5
 
   listener:
     build: ./listener
@@ -74,8 +76,18 @@ services:
       ["./godocker", "--interface", "eth0", "--subnet", "192.168.97.0/24"]
     depends_on:
       - clickhouse-init
+    environment:
+      DATABASE_HOST: clickhouse
+      DATABASE_PORT: 9000
+      DATABASE: views
+      DATABASE_USER: hackinglab
+      DATABASE_PASSWORD: password
+      DATABASE_CLIENT_NAME: synackspoofer
+      VERSION: 1.0.0
     networks:
-      - simulation_net
+      simulation_net:
+        ipv4_address: 192.168.97.3
+      clickhouse_net:
 
   adversary:
     build: ./adversary
@@ -83,7 +95,8 @@ services:
     depends_on:
       - listener
     networks:
-      - simulation_net
+      simulation_net:
+        ipv4_address: 192.168.97.4
 
 volumes:
   clickhouse_data:
@@ -91,3 +104,14 @@ volumes:
 networks:
   simulation_net:
     driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.97.0/24
+
+  clickhouse_net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.98.0/24
