@@ -154,36 +154,41 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 		if err != nil {
 			return fmt.Errorf("error parsing acknowledgment number: %v", err)
 		}
+		data_offset, err := strconv.ParseUint(row[15], 10, 8)
+		if err != nil {
+			return fmt.Errorf("error parsing data offset: %v", err)
+		}
 
 		// Parse TCP flags
-		fin := parseBool(row[15])
-		syn := parseBool(row[16])
-		rst := parseBool(row[17])
-		psh := parseBool(row[18])
-		ack_flag := parseBool(row[19])
-		urg := parseBool(row[20])
-		ece := parseBool(row[21])
-		cwr := parseBool(row[22])
-		ns := parseBool(row[23])
+		fin := parseBool(row[16])
+		syn := parseBool(row[17])
+		rst := parseBool(row[18])
+		psh := parseBool(row[19])
+		ack_flag := parseBool(row[20])
+		urg := parseBool(row[21])
+		ece := parseBool(row[22])
+		cwr := parseBool(row[23])
+		ns := parseBool(row[24])
 
-		window, err := strconv.ParseUint(row[24], 10, 16)
+		window, err := strconv.ParseUint(row[25], 10, 16)
 		if err != nil {
 			window = 14600 // Default window size
 		}
 
 		// Get payload (base64 encoded)
 		var payload []byte
-		if row[27] != "[]" && row[27] != "" {
+		if row[28] != "[]" && row[28] != "" {
 			// Remove the '+b' prefix if present
-			payloadStr := row[27]
-			if strings.HasPrefix(payloadStr, "+b") {
-				payloadStr = payloadStr[2:]
+			payloadStr := row[28]
+			if strings.HasPrefix(payloadStr, "(+b") {
+				payloadStr = payloadStr[3:]
+				payloadStr = payloadStr[:len(payloadStr)-1]
 			}
 
 			// Decode base64
 			payload, err = base64.StdEncoding.DecodeString(payloadStr)
 			if err != nil {
-				log.Printf("Warning: Failed to decode payload (%s): %v", row[27], err)
+				log.Printf("Warning: Failed to decode payload (%s): %v", row[28], err)
 				payload = []byte{}
 			}
 		}
@@ -208,6 +213,7 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 		tcpLayer := &layers.TCP{
 			SrcPort: layers.TCPPort(srcPort),
 			DstPort: layers.TCPPort(dstPort),
+			DataOffset: uint8(data_offset),
 			Seq:     uint32(seq),
 			Ack:     uint32(ack),
 			FIN:     fin,
@@ -234,7 +240,6 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 			ComputeChecksums: true,
 			FixLengths:       true,
 		}
-
 		err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer)
 		if err != nil {
 			return fmt.Errorf("failed to serialize packet: %v", err)
