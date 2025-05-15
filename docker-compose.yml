@@ -97,9 +97,16 @@ services:
     volumes:
       - ./adversary/packets:/app/packets
       - ./adversary/.env:/app/.env
+    environment:
+      DATABASE_HOST: clickhouse
+      DATABASE_PORT: 9000
+      DATABASE: views
+      DATABASE_USER: hackinglab
+      DATABASE_PASSWORD: password
     networks:
       simulation_net:
         ipv4_address: 192.168.97.4
+      clickhouse_net:
 
 volumes:
   clickhouse_data:

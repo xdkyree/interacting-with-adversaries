@@ -11,10 +11,18 @@ import (
 	"strings"
 	"time"
 
+	"adversary/pkg/database"
+	"adversary/pkg/models"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
 	"github.com/joho/godotenv"
+)
+
+// Global variables
+var (
+	responseQueue chan models.ListenerResponsePacket
 )
 
 func main() {
@@ -24,6 +32,29 @@ func main() {
 	err := godotenv.Load()
 	if err != nil {
 		log.Println("Warning: Error loading .env file:", err)
+	}
+
+	// Set up database connection
+	conn, dbErr := database.Connect()
+	if dbErr != nil {
+		log.Printf("Warning: Failed to connect to database: %v", dbErr)
+		log.Println("Continuing without database functionality")
+	} else {
+		// Create responses table if it doesn't exist
+		if err := database.EnsureListenerResponsesTableExists(conn); err != nil {
+			log.Printf("Warning: Failed to create responses table: %v", err)
+		} else {
+			// Initialize response queue and start worker
+			responseQueue = make(chan models.ListenerResponsePacket, 10000)
+			go database.SaveListenerResponsePackets(conn, responseQueue)
+
+			// Start capturing responses in a separate goroutine and wait for it to be ready
+			readyChan := make(chan bool)
+			go captureResponses("eth0", readyChan)
+			<-readyChan // Wait until capture is ready
+
+			log.Println("Response capture and database saving initialized and ready")
+		}
 	}
 
 	// Get CSV filename from environment variable, with default fallback
@@ -72,12 +103,56 @@ func main() {
 
 	// Process the CSV file and send packets
 	log.Printf("Reading packets from CSV file: %s", csvFilename)
-	err = processCSVAndSendPackets(csvFilename, handle, srcMAC, dstMAC, srcIP, dstIP, packetLimit)
+	sentPackets, err := processCSVAndSendPackets(csvFilename, handle, srcMAC, dstMAC, srcIP, dstIP, packetLimit)
 	if err != nil {
 		log.Fatalf("Error processing CSV and sending packets: %v", err)
 	}
 
-	log.Println("✅ All packets from CSV file sent to listener")
+	log.Printf("✅ All packets from CSV file sent to listener (%d packets)", sentPackets)
+
+	// Initialize response tracking if database is available
+	if responseQueue != nil {
+		// Parameter for waiting - 20 seconds of inactivity before exit
+		noResponseTimeout := 20 * time.Second // Max time to wait after the last response
+
+		log.Printf("Waiting for responses from listener (idle timeout %d seconds)...",
+			int(noResponseTimeout.Seconds()))
+
+		// Set initial last response time to now
+		database.ResponseMutex.Lock()
+		database.LastResponseTime = time.Now()
+		database.ResponseMutex.Unlock()
+
+		// Start the wait loop
+		for {
+			// Check if we got all expected responses
+			database.ResponseMutex.Lock()
+			currentResponseCount := database.ResponseCount
+			timeSinceLastResponse := time.Since(database.LastResponseTime)
+			database.ResponseMutex.Unlock()
+
+			// Exit conditions
+			if currentResponseCount >= sentPackets {
+				log.Printf("✅ Received all expected responses (%d of %d)", currentResponseCount, sentPackets)
+				break
+			}
+
+			if timeSinceLastResponse > noResponseTimeout {
+				log.Printf("⚠️ No new responses in %d seconds (got %d of %d expected)",
+					int(noResponseTimeout.Seconds()), currentResponseCount, sentPackets)
+				break
+			}
+
+			// Wait a bit before checking again
+			time.Sleep(100 * time.Millisecond)
+		}
+
+		// Send a flush signal to ensure all remaining responses are saved
+		log.Println("Sending flush signal to save any remaining responses...")
+		responseQueue <- models.ListenerResponsePacket{IpPacket: models.IpPacket{Packet: models.Packet{Flush: true}}}
+		time.Sleep(1 * time.Second) // Give time for final batch to be processed
+		log.Println("Done saving responses.")
+	}
 }
 
 // Helper function to get MAC address for an interface
@@ -94,13 +169,42 @@ func parseBool(s string) bool {
 	return strings.ToLower(s) == "true"
 }
 
+// Function to capture response packets from listener
+func captureResponses(interfaceName string, readyChan chan bool) {
+	// Open the network interface for packet capture
+	handle, err := pcap.OpenLive(interfaceName, 65536, true, pcap.BlockForever)
+	if err != nil {
+		log.Fatalf("Error opening interface for response capture: %v", err)
+	}
+	defer handle.Close()
+
+	// Create a packet capture filter to only capture packets from listener IP (192.168.97.3)
+	filter := "src host 192.168.97.3"
+	err = handle.SetBPFFilter(filter)
+	if err != nil {
+		log.Fatalf("Error setting BPF filter for response capture: %v", err)
+	}
+
+	log.Printf("Capturing responses on interface: %s", interfaceName)
+
+	// Signal that we're ready to capture
+	readyChan <- true
+
+	// Packet capture loop
+	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
+	for packet := range packetSource.Packets() {
+		// Process each packet
+		database.ProcessAndQueueResponsePacket(packet, responseQueue)
+	}
+}
+
 // Function to process CSV file and send packets
-func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, packetLimit int) error {
+func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstMAC net.HardwareAddr, srcIP, dstIP net.IP, packetLimit int) (int, error) {
 	// Open CSV file
 	csvPath := fmt.Sprintf("./packets/%s", filename)
 	file, err := os.Open(csvPath)
 	if err != nil {
-		return fmt.Errorf("failed to open CSV file: %v", err)
+		return 0, fmt.Errorf("failed to open CSV file: %v", err)
 	}
 	defer file.Close()
 
@@ -110,7 +214,7 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 	// Read header row
 	_, err = reader.Read()
 	if err != nil {
-		return fmt.Errorf("failed to read CSV header: %v", err)
+		return 0, fmt.Errorf("failed to read CSV header: %v", err)
 	}
 
 	// Read and process each row
@@ -127,36 +231,40 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 			if err.Error() == "EOF" {
 				break
 			}
-			return fmt.Errorf("error reading CSV row: %v", err)
+			return 0, fmt.Errorf("error reading CSV row: %v", err)
 		}
 
 		if len(row) < 29 {
-			return fmt.Errorf("invalid CSV row format, expected at least 29 columns")
+			return 0, fmt.Errorf("invalid CSV row format, expected at least 29 columns")
 		}
+
+		// Increment the packet ID for tracking
+		database.CurrentOriginalPacketID = uint32(packetCount + 1)
 
 		// Parse packet data (ignoring rn column and using our own IPs)
 		srcPort, err := strconv.ParseUint(row[11], 10, 16)
 		if err != nil {
-			return fmt.Errorf("error parsing source port: %v", err)
+			return 0, fmt.Errorf("error parsing source port: %v", err)
 		}
 
 		dstPort, err := strconv.ParseUint(row[12], 10, 16)
 		if err != nil {
-			return fmt.Errorf("error parsing destination port: %v", err)
+			return 0, fmt.Errorf("error parsing destination port: %v", err)
 		}
 
 		seq, err := strconv.ParseUint(row[13], 10, 32)
 		if err != nil {
-			return fmt.Errorf("error parsing sequence number: %v", err)
+			return 0, fmt.Errorf("error parsing sequence number: %v", err)
 		}
 
 		ack, err := strconv.ParseUint(row[14], 10, 32)
 		if err != nil {
-			return fmt.Errorf("error parsing acknowledgment number: %v", err)
+			return 0, fmt.Errorf("error parsing acknowledgment number: %v", err)
 		}
+
 		data_offset, err := strconv.ParseUint(row[15], 10, 8)
 		if err != nil {
-			return fmt.Errorf("error parsing data offset: %v", err)
+			return 0, fmt.Errorf("error parsing data offset: %v", err)
 		}
 
 		// Parse TCP flags
@@ -211,21 +319,21 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 
 		// Build TCP layer
 		tcpLayer := &layers.TCP{
-			SrcPort: layers.TCPPort(srcPort),
-			DstPort: layers.TCPPort(dstPort),
+			SrcPort:    layers.TCPPort(srcPort),
+			DstPort:    layers.TCPPort(dstPort),
 			DataOffset: uint8(data_offset),
-			Seq:     uint32(seq),
-			Ack:     uint32(ack),
-			FIN:     fin,
-			SYN:     syn,
-			RST:     rst,
-			PSH:     psh,
-			ACK:     ack_flag,
-			URG:     urg,
-			ECE:     ece,
-			CWR:     cwr,
-			NS:      ns,
-			Window:  uint16(window),
+			Seq:        uint32(seq),
+			Ack:        uint32(ack),
+			FIN:        fin,
+			SYN:        syn,
+			RST:        rst,
+			PSH:        psh,
+			ACK:        ack_flag,
+			URG:        urg,
+			ECE:        ece,
+			CWR:        cwr,
+			NS:         ns,
+			Window:     uint16(window),
 		}
 
 		// Set payload if available
@@ -240,15 +348,16 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 			ComputeChecksums: true,
 			FixLengths:       true,
 		}
+
 		err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer)
 		if err != nil {
-			return fmt.Errorf("failed to serialize packet: %v", err)
+			return 0, fmt.Errorf("failed to serialize packet: %v", err)
 		}
 
 		// Send packet
 		err = handle.WritePacketData(buffer.Bytes())
 		if err != nil {
-			return fmt.Errorf("failed to send packet: %v", err)
+			return 0, fmt.Errorf("failed to send packet: %v", err)
 		}
 
 		packetCount++
@@ -258,5 +367,5 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 	}
 
 	log.Printf("Sent %d packets from CSV file", packetCount)
-	return nil
+	return packetCount, nil
 }
