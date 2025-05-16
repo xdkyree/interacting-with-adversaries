@@ -39,6 +39,7 @@ func main() {
 		serverAddrStr := c.String("subnet")
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
+		getHandler := protocols.NewGETHandler()
 
 		connection, err := database.Connect() // Use database package
 		if err != nil {
@@ -83,6 +84,9 @@ func main() {
 
 				if synspoofing {
 					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
+						log.Printf("Error handling TCP packet by handler: %v", err)
+					}
+					if err := getHandler.HandlePacket(packet, packetQueue); err != nil {
 						log.Printf("Error handling TCP packet by handler: %v", err)
 					}
 				}
