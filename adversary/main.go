@@ -50,7 +50,7 @@ func main() {
 
 			// Start capturing responses in a separate goroutine and wait for it to be ready
 			readyChan := make(chan bool)
-			go captureResponses("eth0", readyChan)
+			go captureResponses("eth1", readyChan)
 			<-readyChan // Wait until capture is ready
 
 			log.Println("Response capture and database saving initialized and ready")
