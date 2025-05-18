@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Admin Dashboard</title>
+<style>
+  /* Reset and base */
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: #f4f6f8;
+    color: #333;
+  }
+  /* Sidebar */
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    width: 220px;
+    background-color: #24292e;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    padding: 1.5rem 1rem;
+  }
+  .sidebar h2 {
+    font-size: 1.8rem;
+    margin-bottom: 2rem;
+    text-align: center;
+    letter-spacing: 1px;
+  }
+  .sidebar nav a {
+    color: #bbb;
+    text-decoration: none;
+    display: block;
+    padding: 0.75rem 1rem;
+    margin-bottom: 0.5rem;
+    border-radius: 4px;
+    transition: background-color 0.3s ease;
+  }
+  .sidebar nav a:hover, 
+  .sidebar nav a.active {
+    background-color: #0366d6;
+    color: #fff;
+  }
+
+  /* Main content */
+  .main-content {
+    margin-left: 220px;
+    padding: 2rem;
+  }
+  .main-content h1 {
+    margin-top: 0;
+    font-weight: 600;
+  }
+
+  /* Dashboard cards */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1.5rem;
+    margin-top: 1.5rem;
+  }
+  .card {
+    background: #fff;
+    padding: 1.5rem;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.1);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .card h3 {
+    margin: 0 0 0.75rem;
+    font-size: 1.2rem;
+    color: #0366d6;
+  }
+  .card p {
+    font-size: 2rem;
+    margin: 0;
+    font-weight: 700;
+  }
+
+  /* Form */
+  form.add-user-form {
+    background: #fff;
+    padding: 1.5rem;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.1);
+    margin-top: 2rem;
+    max-width: 600px;
+  }
+  form.add-user-form h2 {
+    margin-top: 0;
+    margin-bottom: 1rem;
+    color: #0366d6;
+    font-weight: 600;
+  }
+  form.add-user-form .form-group {
+    margin-bottom: 1rem;
+    display: flex;
+    flex-direction: column;
+  }
+  form.add-user-form label {
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+  form.add-user-form input[type="text"],
+  form.add-user-form input[type="email"],
+  form.add-user-form select {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    font-size: 1rem;
+    transition: border-color 0.3s ease;
+  }
+  form.add-user-form input[type="text"]:focus,
+  form.add-user-form input[type="email"]:focus,
+  form.add-user-form select:focus {
+    border-color: #0366d6;
+    outline: none;
+  }
+  form.add-user-form button {
+    margin-top: 1rem;
+    background-color: #0366d6;
+    color: white;
+    padding: 0.6rem 1.25rem;
+    font-size: 1rem;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: background-color 0.3s ease;
+  }
+  form.add-user-form button:hover {
+    background-color: #024eaa;
+  }
+
+  /* Table */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 2rem;
+    background: #fff;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.1);
+  }
+  thead {
+    background-color: #0366d6;
+    color: #fff;
+  }
+  th, td {
+    padding: 1rem 1.25rem;
+    text-align: left;
+    border-bottom: 1px solid #eaecef;
+  }
+  tbody tr:hover {
+    background-color: #f1f8ff;
+  }
+  .status {
+    padding: 0.25rem 0.75rem;
+    border-radius: 12px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    display: inline-block;
+    color: white;
+  }
+  .status.active {
+    background-color: #28a745;
+  }
+  .status.pending {
+    background-color: #ffc107;
+    color: #333;
+  }
+  .status.suspended {
+    background-color: #dc3545;
+  }
+</style>
+</head>
+<body>
+
+<div class="sidebar">
+  <h2>Admin Panel</h2>
+  <nav>
+    <a href="#" class="active">Dashboard</a>
+    <a href="#">Users</a>
+    <a href="#">Settings</a>
+    <a href="#">Reports</a>
+    <a href="/logout">Logout</a>
+  </nav>
+</div>
+
+<div class="main-content">
+  <h1>Dashboard</h1>
+  <div class="cards">
+    <div class="card">
+      <h3>Total Users</h3>
+      <p>1,245</p>
+    </div>
+    <div class="card">
+      <h3>Active Sessions</h3>
+      <p>342</p>
+    </div>
+    <div class="card">
+      <h3>Pending Requests</h3>
+      <p>18</p>
+    </div>
+    <div class="card">
+      <h3>Server Uptime</h3>
+      <p>99.98%</p>
+    </div>
+  </div>
+
+  <form class="add-user-form" action="#" method="post">
+    <h2>Add New User</h2>
+    <div class="form-group">
+      <label for="name">Full Name</label>
+      <input type="text" id="name" name="name" placeholder="John Doe"/>
+    </div>
+    <div class="form-group">
+      <label for="email">Email Address</label>
+      <input type="email" id="email" name="email" placeholder="john@example.com"/>
+    </div>
+    <div class="form-group">
+      <label for="phone">Phone number</label>
+      <input type="text" id="phone" name="phone" placeholder="phone number"/>
+    </div>
+    <button type="submit">Add User</button>
+  </form>
+</div>
+
+</body>
+</html>

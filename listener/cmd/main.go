@@ -8,6 +8,7 @@ import (
 	"synackspoofer/pkg/database" // New import
 	"synackspoofer/pkg/models"   // New import
 	"synackspoofer/pkg/protocols"
+	"synackspoofer/pkg/webserver"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/pcap"
@@ -39,7 +40,6 @@ func main() {
 		serverAddrStr := c.String("subnet")
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
-		getHandler := protocols.NewGETHandler()
 
 		connection, err := database.Connect() // Use database package
 		if err != nil {
@@ -53,6 +53,7 @@ func main() {
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
+		go webserver.StartHTTPServer()
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
@@ -84,9 +85,6 @@ func main() {
 
 				if synspoofing {
 					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
-						log.Printf("Error handling TCP packet by handler: %v", err)
-					}
-					if err := getHandler.HandlePacket(packet, packetQueue); err != nil {
 						log.Printf("Error handling TCP packet by handler: %v", err)
 					}
 				}
