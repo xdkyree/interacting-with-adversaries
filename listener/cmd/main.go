@@ -65,8 +65,8 @@ func main() {
 		go sendthread(interfaceName, packetQueue)
 
 		// Create a packet capture filter
-		// filter := "inbound and (tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr
-		filter := "(tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr + " and not src host 192.168.97.3"
+		filter := "inbound and (tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr
+		// filter := "(tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr + " and not src host 192.168.97.3"
 
 		err = handle.SetBPFFilter(filter)
 		if err != nil {
