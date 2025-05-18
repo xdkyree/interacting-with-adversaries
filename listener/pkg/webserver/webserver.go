@@ -66,6 +66,8 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 // TODO: Think of more ways to extract information as to the intentions of the user
 // Perhaps file uploads / changes to standard config files
 // TODO: Use LLM prompting to get different pages for certain requests
+
+// Question: Should we track the path the user takes (like login -> admin -> logout)
 func StartHTTPServer() {
 	http.HandleFunc("/logout", logoutHandler)
 	http.HandleFunc("/login", loginHandler)
