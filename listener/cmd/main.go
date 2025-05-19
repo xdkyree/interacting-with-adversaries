@@ -32,6 +32,10 @@ func main() {
 			Name:  "subnet",
 			Usage: "Addresses to spoof",
 		},
+		cli.BoolFlag{
+			Name:  "ssh-spoof",
+			Usage: "Enable SSH on port 22 (requires root privileges)",
+		},
 	}
 
 	app.Action = func(c *cli.Context) error {
@@ -39,6 +43,18 @@ func main() {
 		serverAddrStr := c.String("subnet")
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
+
+		// Initialize SSH handler if flag is set
+		var sshHandler *protocols.SSHHandler
+		if c.Bool("ssh-spoof") {
+			log.Println("Starting SSH on port 22. Note: This feature requires root privileges.")
+			sshHandler = protocols.NewSSHHandler()
+			if sshHandler == nil {
+				log.Println("Failed to initialize SSH. Continuing without it.")
+			} else {
+				log.Println("SSH initialized successfully.")
+			}
+		}
 
 		connection, err := database.Connect() // Use database package
 		if err != nil {
@@ -84,6 +100,13 @@ func main() {
 				if synspoofing {
 					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
 						log.Printf("Error handling TCP packet by handler: %v", err)
+					}
+
+					// Also process with SSH handler if initialized successfully
+					if sshHandler != nil {
+						if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+							log.Printf("Error handling SSH packet: %v", err)
+						}
 					}
 				}
 				database.ProcessAndQueuePacketForDB(packet, tcpQueue) // Use database package
