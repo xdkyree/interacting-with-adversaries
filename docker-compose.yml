@@ -1,0 +1,127 @@
+version: "3.8"
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_USER: hackinglab
+      CLICKHOUSE_PASSWORD: password
+    networks:
+      clickhouse_net:
+        ipv4_address: 192.168.98.2
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+  clickhouse-init:
+    image: clickhouse/clickhouse-server
+    depends_on:
+      - clickhouse
+    restart: on-failure
+    entrypoint: >
+      bash -c '
+        echo "Waiting for ClickHouse to be ready...";
+        until clickhouse-client -h clickhouse --user hackinglab --password password --query "SELECT 1"; do
+          sleep 1;
+        done;
+        echo "Creating DB and table...";
+        clickhouse-client -h clickhouse --user hackinglab --password password --query "
+          CREATE DATABASE IF NOT EXISTS views;
+          CREATE TABLE IF NOT EXISTS views.tcppackets (
+            timestamp DateTime64(3),
+            SrcIP UInt32,
+            DstIP UInt32,
+            IHL UInt8,
+            TOS UInt8,
+            Length UInt16,
+            IpId UInt16,
+            Flags UInt8,
+            FragOffset UInt16,
+            TTL UInt8,
+            Protocol UInt8,
+            SrcPort UInt16,
+            DstPort UInt16,
+            Seq UInt32,
+            Ack UInt32,
+            DataOffset UInt8,
+            FIN Boolean,
+            SYN Boolean,
+            RST Boolean,
+            PSH Boolean,
+            ACK Boolean,
+            URG Boolean,
+            ECE Boolean,
+            CWR Boolean,
+            NS Boolean,
+            Window UInt16,
+            Urgent UInt16,
+            Options String,
+            Payload String
+          ) ENGINE = MergeTree()
+          ORDER BY (timestamp, SrcIP, DstIP);
+        ";
+        echo "✅ ClickHouse setup complete!";
+      '
+    networks:
+      clickhouse_net:
+        ipv4_address: 192.168.98.5
+
+  listener:
+    build: ./listener
+    container_name: listener
+    command:
+      ["./godocker", "--interface", "eth0", "--subnet", "192.168.97.0/24"]
+    depends_on:
+      - clickhouse-init
+    environment:
+      DATABASE_HOST: clickhouse
+      DATABASE_PORT: 9000
+      DATABASE: views
+      DATABASE_USER: hackinglab
+      DATABASE_PASSWORD: password
+      DATABASE_CLIENT_NAME: synackspoofer
+      VERSION: 1.0.0
+    networks:
+      simulation_net:
+        ipv4_address: 192.168.97.3
+      clickhouse_net:
+
+  adversary:
+    build: ./adversary
+    container_name: adversary
+    depends_on:
+      - listener
+    volumes:
+      - ./adversary/packets:/app/packets
+      - ./adversary/.env:/app/.env
+    environment:
+      DATABASE_HOST: clickhouse
+      DATABASE_PORT: 9000
+      DATABASE: views
+      DATABASE_USER: hackinglab
+      DATABASE_PASSWORD: password
+    networks:
+      simulation_net:
+        ipv4_address: 192.168.97.4
+      clickhouse_net:
+
+volumes:
+  clickhouse_data:
+
+networks:
+  simulation_net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.97.0/24
+
+  clickhouse_net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.98.0/24
