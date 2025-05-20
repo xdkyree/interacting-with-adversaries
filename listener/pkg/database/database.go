@@ -136,6 +136,78 @@ func prepareTCPBatch(conn driver.Conn) (driver.Batch, error) {
 	ctx := context.Background()
 	return conn.PrepareBatch(ctx, "INSERT INTO tcppackets", driver.WithReleaseConnection())
 }
+// EnsureHTTPRequestsTableExists creates the requests table if it doesn't exist
+func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
+	ctx := context.Background()
+	query := `
+		CREATE TABLE IF NOT EXISTS http_requests (
+			timestamp DateTime64(3),
+			method String,
+			url String,
+			headers String,
+			body String,
+			remote_addr String,
+			user_agent String
+		) ENGINE = MergeTree()
+		ORDER BY (timestamp, remote_addr)
+	`
+	return conn.Exec(ctx, query)
+}
+
+
+// EnsureHTTPRequestsTableExists prepares a batch for inserting HTTP requests
+func PrepareHTTPRequestsBatch(conn driver.Conn) (driver.Batch, error) {
+	ctx := context.Background()
+	log.Printf("Preparing HTTP requests batch for database...")
+	return conn.PrepareBatch(ctx, "INSERT INTO http_requests")
+}
+
+
+func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
+	batch, err := PrepareHTTPRequestsBatch(conn)
+	if err != nil {
+		log.Panicf("Failed to prepare HTTP requests batch: %v", err)
+	}
+	
+	log.Println("HTTP requests batch created for database saving...")
+	httpPackets := 0
+	flush := false
+	for {
+		select{
+			case request := <-responsequeue:
+				if httpPackets >= 5 {
+					flush = true
+				}
+				if flush || request.Flush {
+					log.Println("Flushing HTTP requests batch to database...")
+					err = batch.Send()
+					if err != nil {
+						log.Printf("Error sending HTTP requests batch to database: %v", err)
+					}
+					batch, err = PrepareHTTPRequestsBatch(conn)
+					if err != nil {
+						log.Panicf("Failed to re-prepare HTTP requests batch: %v", err)
+					}
+					httpPackets = 0
+				} else {
+					err = batch.Append(
+						request.Method,
+						request.URL,
+						request.Headers,
+						request.Body,
+						request.RemoteAddr,
+						request.UserAgent,
+						request.Timestamp,
+					)
+					if err != nil {
+						log.Printf("ERROR in batching HTTP request: %v", err)
+					}
+					httpPackets++
+				}
+		}
+	}
+}
+
 
 // SaveTCPPackets continuously reads from tcpQueue and batches packets for insertion into the database.
 func SaveTCPPackets(conn driver.Conn, tcpQueue chan (models.TcpPacket)) {
