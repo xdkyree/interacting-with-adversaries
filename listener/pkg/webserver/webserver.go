@@ -13,9 +13,12 @@ import (
 func saveRequestData(w http.ResponseWriter, r *http.Request, httpQueue chan models.HTTPRequest) {
 	// Parse the form data and insert it into the httpQueue
 
-	headers := make(map[string]string)
+	// Make r.header a string
+	headers := ""
 	for key, values := range r.Header {
-		headers[key] = values[0]
+		for _, value := range values {
+			headers += fmt.Sprintf("%s: %s\n", key, value)
+		}
 	}
 
 	bodyBytes, _ := io.ReadAll(r.Body)

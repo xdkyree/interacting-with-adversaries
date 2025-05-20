@@ -40,7 +40,7 @@ type TcpPacket struct {
 type HTTPRequest struct {
 	Method      string
 	URL         string
-	Headers     map[string]string
+	Headers     string
 	Body        string
 	RemoteAddr  string
 	UserAgent   string

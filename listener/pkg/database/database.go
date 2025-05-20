@@ -148,7 +148,7 @@ func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 			remote_addr String,
 			user_agent String,
 		) ENGINE = MergeTree()
-		ORDER BY (timestamp, remote_addr)
+		ORDER BY (remote_addr)
 	`
 	return conn.Exec(ctx, query)
 }
