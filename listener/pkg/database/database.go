@@ -141,13 +141,12 @@ func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 	ctx := context.Background()
 	query := `
 		CREATE TABLE IF NOT EXISTS http_requests (
-			timestamp DateTime64(3),
 			method String,
 			url String,
 			headers String,
 			body String,
 			remote_addr String,
-			user_agent String
+			user_agent String,
 		) ENGINE = MergeTree()
 		ORDER BY (timestamp, remote_addr)
 	`
@@ -178,9 +177,10 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 				if httpPackets >= 5 {
 					flush = true
 				}
-				if flush || request.Flush {
+				if flush {
 					log.Println("Flushing HTTP requests batch to database...")
 					err = batch.Send()
+					log.Print("Batch: ", batch)
 					if err != nil {
 						log.Printf("Error sending HTTP requests batch to database: %v", err)
 					}
@@ -189,7 +189,16 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 						log.Panicf("Failed to re-prepare HTTP requests batch: %v", err)
 					}
 					httpPackets = 0
+					flush = false
 				} else {
+					log.Printf("Received HTTP request: %s %s %s %s %s %s\n ",
+						request.Method,
+						request.URL,
+						request.Headers,
+						request.Body,
+						request.RemoteAddr,
+						request.UserAgent)
+						
 					err = batch.Append(
 						request.Method,
 						request.URL,
@@ -197,7 +206,6 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 						request.Body,
 						request.RemoteAddr,
 						request.UserAgent,
-						request.Timestamp,
 					)
 					if err != nil {
 						log.Printf("ERROR in batching HTTP request: %v", err)

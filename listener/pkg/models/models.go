@@ -44,6 +44,4 @@ type HTTPRequest struct {
 	Body        string
 	RemoteAddr  string
 	UserAgent   string
-	Timestamp   int64
-	Flush       bool
 }

@@ -28,8 +28,6 @@ func saveRequestData(w http.ResponseWriter, r *http.Request, httpQueue chan mode
 		Body:       bodyString,
 		RemoteAddr: r.RemoteAddr,
 		UserAgent:  r.Header.Get("User-Agent"),
-		Timestamp:  time.Now().Unix(),
-		Flush:      false,
 	}
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }
