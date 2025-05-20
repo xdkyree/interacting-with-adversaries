@@ -231,11 +231,16 @@ func (h *SSHHandler) handleSessionRequests(channel ssh.Channel, reqs <-chan *ssh
 			}
 
 			// Send welcome banner
-			welcomeMessage := "Welcome to Ubuntu 22.04.1 LTS (GNU/Linux 5.15.0-58-generic x86_64)\n\n" +
-				"* Documentation:  https://help.ubuntu.com\n" +
-				"* Management:     https://landscape.canonical.com\n" +
-				"* Support:        https://ubuntu.com/advantage\n\n" +
-				"Last login: " + time.Now().Format(time.RFC1123) + " from " + strings.Split(clientAddr, ":")[0] + "\n\n"
+			welcomeMessage := strings.Join([]string{
+				"\r\nWelcome to Ubuntu 22.04.1 LTS (GNU/Linux 5.15.0-58-generic x86_64)",
+				"",
+				" * Documentation:  https://help.ubuntu.com",
+				" * Management:     https://landscape.canonical.com",
+				" * Support:        https://ubuntu.com/advantage",
+				"",
+				fmt.Sprintf("Last login: %s from %s", time.Now().Format(time.RFC1123), strings.Split(clientAddr, ":")[0]),
+				"",
+			}, "\r\n")
 
 			channel.Write([]byte(welcomeMessage))
 			channel.Write([]byte("$ "))
@@ -253,7 +258,7 @@ func (h *SSHHandler) handleSessionRequests(channel ssh.Channel, reqs <-chan *ssh
 				h.recordCommand(clientAddr, fmt.Sprintf("exec: %s", command))
 
 				// Send a fake response
-				channel.Write([]byte("Command received but not executed.\n"))
+				channel.Write([]byte("\r\nCommand received but not executed for security reasons.\r\n$ "))
 				channel.CloseWrite()
 
 				if req.WantReply {
@@ -278,11 +283,13 @@ func (h *SSHHandler) handleSessionRequests(channel ssh.Channel, reqs <-chan *ssh
 			}
 
 		case "window-change":
-			// Client is changing window size
+			if len(req.Payload) >= 16 {
+				// Move to beginning of line and clear it
+				channel.Write([]byte("\r\033[2K$ "))
+			}
 			if req.WantReply {
 				req.Reply(true, nil)
 			}
-
 		case "env":
 			// Client is setting an environment variable
 			if len(req.Payload) >= 8 {
@@ -332,11 +339,7 @@ func (h *SSHHandler) processShell(channel ssh.Channel, clientAddr string) {
 					h.recordCommand(clientAddr, cmd)
 
 					// Send fake response
-					channel.Write([]byte("Command received but not executed for security reasons.\n"))
-					channel.Write([]byte("$ "))
-				} else {
-					// Just an empty line
-					channel.Write([]byte("$ "))
+					channel.Write([]byte("\r\nCommand received but not executed for security reasons.\r\n$ "))
 				}
 				cmdBuffer.Reset()
 
