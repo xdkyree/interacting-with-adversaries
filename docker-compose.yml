@@ -72,6 +72,8 @@ services:
   listener:
     build: ./listener
     container_name: listener
+    ports:
+      - "8080:80"  #for mac
     command:
       ["./godocker", "--interface", "eth0", "--subnet", "192.168.97.0/24"]
     depends_on:

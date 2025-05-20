@@ -12,9 +12,12 @@ import (
 func saveRequestData(r *http.Request) {
 	log.Printf("Received request from %s, UserAgent: %s, time: %s\n",
 		r.RemoteAddr, r.Header.Get("User-Agent"), time.Now().Format(time.RFC3339))
+
 }
 
 func loginHandler(w http.ResponseWriter, r *http.Request) {
+	log.Printf("not upl")
+
 	saveRequestData(r)
 
 	loginHtml, err := os.ReadFile("./pkg/webserver/cached_html/login.html")
@@ -33,6 +36,59 @@ func adminHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Fprint(w, string(adminHtml))
+}
+
+func uplHandler(w http.ResponseWriter, r *http.Request) {
+	log.Printf("Upl request..")
+	saveRequestData(r)
+	if r.Method == http.MethodGet {
+		// Serve the upload HTML page from file
+		uplHtml, err := os.ReadFile("./pkg/webserver/cached_html/upl.html")
+		if err != nil {
+			http.Error(w, "Error reading upload page", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, string(uplHtml))
+		return
+	}
+
+	if r.Method == http.MethodPost {
+		err := r.ParseMultipartForm(50 << 20)
+		if err != nil {
+			http.Error(w, "Error parsing form data", http.StatusBadRequest)
+			return
+		}
+
+		file, handler, err := r.FormFile("upload")
+		if err != nil {
+			http.Error(w, "Error retrieving the file", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		// uploadDir := "./uploads"
+		// os.MkdirAll(uploadDir, os.ModePerm)
+
+		// filePath := fmt.Sprintf("%s/%s", uploadDir, handler.Filename)
+		// dst, err := os.Create(filePath)
+		// if err != nil {
+		// 	http.Error(w, "Error saving the file", http.StatusInternalServerError)
+		// 	return
+		// }
+		// defer dst.Close()
+
+		// _, err = io.Copy(dst, file)
+		// if err != nil {
+		// 	http.Error(w, "Error writing the file", http.StatusInternalServerError)
+		// 	return
+		// }
+
+		log.Printf("✅ File uploaded from %s: %s (%d bytes)", r.RemoteAddr, handler.Filename, handler.Size)
+		fmt.Fprintf(w, "✅ Upload successful: %s", handler.Filename)
+		return
+	}
+
+	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 }
 
 func handleLoginData(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +131,7 @@ func StartHTTPServer() {
 	http.HandleFunc("/login.html", loginHandler)
 	http.HandleFunc("/verify", handleLoginData)
 	http.HandleFunc("/admin", adminHandler)
+	http.HandleFunc("/upl", uplHandler)
 	http.HandleFunc("/", loginHandler)
 
 	port := ":80" // Listen on port 80 for HTTP
