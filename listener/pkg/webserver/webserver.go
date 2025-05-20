@@ -2,24 +2,40 @@ package webserver
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"synackspoofer/pkg/models"
 	"time"
 )
 
-// TODO: Save this data to the database
-func saveRequestData(r *http.Request) {
-	log.Printf("Received request from %s, UserAgent: %s, time: %s\n",
-		r.RemoteAddr, r.Header.Get("User-Agent"), time.Now().Format(time.RFC3339))
+func saveRequestData(w http.ResponseWriter, r *http.Request, httpQueue chan models.HTTPRequest) {
+	// Parse the form data and insert it into the httpQueue
 
+	// Make r.header a string
+	headers := ""
+	for key, values := range r.Header {
+		for _, value := range values {
+			headers += fmt.Sprintf("%s: %s\n", key, value)
+		}
+	}
+
+	bodyBytes, _ := io.ReadAll(r.Body)
+	bodyString := string(bodyBytes)
+
+	httpQueue <- models.HTTPRequest{
+		Method:     r.Method,
+		URL:        r.URL.String(),
+		Headers:    headers,
+		Body:       bodyString,
+		RemoteAddr: r.RemoteAddr,
+		UserAgent:  r.Header.Get("User-Agent"),
+	}
+	http.Redirect(w, r, "/admin", http.StatusFound)
 }
 
 func loginHandler(w http.ResponseWriter, r *http.Request) {
-	log.Printf("not upl")
-
-	saveRequestData(r)
-
 	loginHtml, err := os.ReadFile("./pkg/webserver/cached_html/login.html")
 	if err != nil {
 		http.Error(w, "Error reading login page", http.StatusInternalServerError)
@@ -40,7 +56,6 @@ func adminHandler(w http.ResponseWriter, r *http.Request) {
 
 func uplHandler(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Upl request..")
-	saveRequestData(r)
 	if r.Method == http.MethodGet {
 		// Serve the upload HTML page from file
 		uplHtml, err := os.ReadFile("./pkg/webserver/cached_html/upl.html")
@@ -91,7 +106,7 @@ func uplHandler(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 }
 
-func handleLoginData(w http.ResponseWriter, r *http.Request) {
+func handleLoginData(w http.ResponseWriter, r *http.Request, httpQueue chan models.HTTPRequest) {
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 	userAgent := r.Header.Get("User-Agent")
@@ -99,10 +114,7 @@ func handleLoginData(w http.ResponseWriter, r *http.Request) {
 	// TODO: Save this data to the database
 	log.Printf("Received login data from %s, UserAgent: %s, username:%s, pwd: %s time: %s\n",
 		r.RemoteAddr, userAgent, username, password, time.Now().Format(time.RFC3339))
-	log.Printf("Username: %s, Password: %s\n", username, password)
-
-	// TODO: Save this data to the database
-	saveRequestData(r)
+	log.Printf("Username: %s, Password: %s\n", username, r)
 
 	http.Redirect(w, r, "/admin", http.StatusFound)
 }
@@ -124,12 +136,18 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 // TODO: Use LLM prompting to get different pages for certain requests
 
 // Question: Should we track the path the user takes (like login -> admin -> logout)
-func StartHTTPServer() {
+func StartHTTPServer(httpQueue chan models.HTTPRequest) {
 	http.HandleFunc("/logout", logoutHandler)
 	http.HandleFunc("/login", loginHandler)
-	http.HandleFunc("/login.php", loginHandler)
-	http.HandleFunc("/login.html", loginHandler)
-	http.HandleFunc("/verify", handleLoginData)
+
+	http.HandleFunc("/verify", func(w http.ResponseWriter, r *http.Request) {
+		handleLoginData(w, r, httpQueue)
+	})
+
+	http.HandleFunc("/verifyNewUser", func(w http.ResponseWriter, r *http.Request) {
+		saveRequestData(w, r, httpQueue)
+	})
+
 	http.HandleFunc("/admin", adminHandler)
 	http.HandleFunc("/upl", uplHandler)
 	http.HandleFunc("/", loginHandler)

@@ -45,15 +45,19 @@ func main() {
 		if err != nil {
 			log.Fatalf("Couldnt establish connection to database: %v", err)
 		}
+		database.EnsureHTTPRequestsTableExists(connection)
 		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
+		httpQueue := make(chan models.HTTPRequest, 10000) // Use http requests
+
 		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
+		go database.SaveHTTPRequests(connection, httpQueue) // Use database package
 
 		fmt.Println("Database connection set up!")
 
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		go webserver.StartHTTPServer()
+		go webserver.StartHTTPServer(httpQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)

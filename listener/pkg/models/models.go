@@ -35,3 +35,13 @@ type TcpPacket struct {
 	Options                                    string // JSON string of TCP options
 	Payload                                    string // Base64 encoded payload
 }
+
+// HTTPReqest represents an HTTP request to the listener
+type HTTPRequest struct {
+	Method      string
+	URL         string
+	Headers     string
+	Body        string
+	RemoteAddr  string
+	UserAgent   string
+}
