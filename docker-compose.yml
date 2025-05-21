@@ -62,6 +62,15 @@ services:
             Payload String
           ) ENGINE = MergeTree()
           ORDER BY (timestamp, SrcIP, DstIP);
+          CREATE TABLE IF NOT EXISTS http_requests (
+            method String,
+            url String,
+            headers String,
+            body String,
+            remote_addr String,
+            user_agent String,
+          ) ENGINE = MergeTree()
+      ORDER BY (remote_addr)
         ";
         echo "✅ ClickHouse setup complete!";
       '
@@ -72,6 +81,9 @@ services:
   listener:
     build: ./listener
     container_name: listener
+    ports:
+      - "8080:80"  #for mac
+    
     command: [
         "./godocker",
         "--interface",

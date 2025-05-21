@@ -8,6 +8,7 @@ import (
 	"synackspoofer/pkg/database" // New import
 	"synackspoofer/pkg/models"   // New import
 	"synackspoofer/pkg/protocols"
+	"synackspoofer/pkg/webserver"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/pcap"
@@ -51,8 +52,14 @@ func main() {
 		if err != nil {
 			log.Fatalf("Couldn't establish connection to database: %v", err)
 		}
-		tcpQueue := make(chan models.TcpPacket, 10000)
-		go database.SaveTCPPackets(connection, tcpQueue)
+		database.EnsureHTTPRequestsTableExists(connection)
+		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
+		httpQueue := make(chan models.HTTPRequest, 10000) // Use http requests
+
+		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
+		go database.SaveHTTPRequests(connection, httpQueue) // Use database package
+
+
 		fmt.Println("Database connection set up!")
 
 		// Now initialize SSH handler with the queue
@@ -69,6 +76,7 @@ func main() {
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
+		go webserver.StartHTTPServer(httpQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
