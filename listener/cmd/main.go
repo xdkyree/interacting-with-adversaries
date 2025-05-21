@@ -46,24 +46,25 @@ func main() {
 
 		// Initialize SSH handler if flag is set
 		var sshHandler *protocols.SSHHandler
+	
+		connection, err := database.Connect()
+		if err != nil {
+			log.Fatalf("Couldn't establish connection to database: %v", err)
+		}
+		tcpQueue := make(chan models.TcpPacket, 10000)
+		go database.SaveTCPPackets(connection, tcpQueue)
+		fmt.Println("Database connection set up!")
+
+		// Now initialize SSH handler with the queue
 		if c.Bool("ssh-spoof") {
 			log.Println("Starting SSH on port 22. Note: This feature requires root privileges.")
-			sshHandler = protocols.NewSSHHandler()
+			sshHandler = protocols.NewSSHHandler(tcpQueue)
 			if sshHandler == nil {
 				log.Println("Failed to initialize SSH. Continuing without it.")
 			} else {
 				log.Println("SSH initialized successfully.")
 			}
 		}
-
-		connection, err := database.Connect() // Use database package
-		if err != nil {
-			log.Fatalf("Couldnt establish connection to database: %v", err)
-		}
-		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
-		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
-
-		fmt.Println("Database connection set up!")
 
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")

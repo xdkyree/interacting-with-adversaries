@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strconv"
 	"strings"
+	"synackspoofer/pkg/models"
+	"synackspoofer/pkg/utils"
 	"sync"
 	"time"
 
@@ -24,13 +27,15 @@ type SSHHandler struct {
 	lastCommand         string
 	lastCommandMutex    sync.Mutex
 	lastCommandRecorded bool
+	dbQueue             chan models.TcpPacket // Add this field
 }
 
 // NewSSHHandler creates a new SSH handler with generated server keys
-func NewSSHHandler() *SSHHandler {
+func NewSSHHandler(dbQueue chan models.TcpPacket) *SSHHandler {
 	handler := &SSHHandler{
 		activeConn: make(map[string]*ssh.ServerConn),
 		mutex:      sync.Mutex{},
+		dbQueue:    dbQueue,
 	}
 
 	// Generate server key
@@ -373,6 +378,61 @@ func (h *SSHHandler) recordCommand(clientAddr string, command string) {
 	h.lastCommand = command
 	h.lastCommandRecorded = true
 	h.lastCommandMutex.Unlock()
+
+	// Save to database if queue is available
+	if h.dbQueue != nil {
+		host, portStr, err := net.SplitHostPort(clientAddr)
+		if err != nil {
+			log.Printf("Error parsing client address %s: %v", clientAddr, err)
+			return
+		}
+
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil {
+			log.Printf("Error parsing port number %s: %v", portStr, err)
+			return
+		}
+
+		// Parse the source IP
+		ip := net.ParseIP(host)
+		if ip == nil {
+			log.Printf("Error parsing IP address %s", host)
+			return
+		}
+
+		// Convert to IPv4 if possible, or use placeholder for IPv6
+		var srcIP uint32
+		if ipv4 := ip.To4(); ipv4 != nil {
+			srcIP = utils.Ip2int(ipv4)
+		} else {
+			// Use a placeholder for IPv6 addresses. Not sure if this is the best way
+			log.Printf("IPv6 address detected: %s, using placeholder", host)
+			srcIP = utils.Ip2int(net.ParseIP("10.1.1.1").To4())
+		}
+
+		// Create TCP packet record
+		tcppacket := models.TcpPacket{
+			IpPacket: models.IpPacket{
+				Packet: models.Packet{
+					Timestamp: time.Now().UnixNano() / 1000000,
+				},
+				SrcIP:    srcIP,
+				// I believe the telescope will use range of IP addresses and we 
+				// cannot get DstIP from the packet here anymore. So, I'm hardcoding
+				// this IP which will also allow us to filter out SSH commands.
+				DstIP:    utils.Ip2int(net.ParseIP("192.168.97.3").To4()),
+				Protocol: 6, // TCP
+			},
+			SrcPort: uint16(port),
+			DstPort: 22, // SSH port
+			Payload: command,
+			PSH:     true,
+			ACK:     true,
+		}
+
+		log.Printf("Saving SSH command to database: %s", command)
+		h.dbQueue <- tcppacket
+	}
 }
 
 // GetLastRecordedCommand retrieves the last command recorded by the handler.
