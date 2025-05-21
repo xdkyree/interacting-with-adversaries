@@ -32,6 +32,10 @@ func main() {
 			Name:  "subnet",
 			Usage: "Addresses to spoof",
 		},
+		cli.BoolFlag{
+			Name:  "ssh-spoof",
+			Usage: "Enable SSH on port 22 (requires root privileges)",
+		},
 	}
 
 	app.Action = func(c *cli.Context) error {
@@ -40,14 +44,27 @@ func main() {
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
 
-		connection, err := database.Connect() // Use database package
+		// Initialize SSH handler if flag is set
+		var sshHandler *protocols.SSHHandler
+	
+		connection, err := database.Connect()
 		if err != nil {
-			log.Fatalf("Couldnt establish connection to database: %v", err)
+			log.Fatalf("Couldn't establish connection to database: %v", err)
 		}
-		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
-		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
-
+		tcpQueue := make(chan models.TcpPacket, 10000)
+		go database.SaveTCPPackets(connection, tcpQueue)
 		fmt.Println("Database connection set up!")
+
+		// Now initialize SSH handler with the queue
+		if c.Bool("ssh-spoof") {
+			log.Println("Starting SSH on port 22. Note: This feature requires root privileges.")
+			sshHandler = protocols.NewSSHHandler(tcpQueue)
+			if sshHandler == nil {
+				log.Println("Failed to initialize SSH. Continuing without it.")
+			} else {
+				log.Println("SSH initialized successfully.")
+			}
+		}
 
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
@@ -85,8 +102,15 @@ func main() {
 					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
 						log.Printf("Error handling TCP packet by handler: %v", err)
 					}
+
+					// Also process with SSH handler if initialized successfully
+					if sshHandler != nil {
+						if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+							log.Printf("Error handling SSH packet: %v", err)
+						}
+					}
 				}
-				database.ProcessAndQueuePacketForDB(packet, tcpQueue) // Use database package
+				database.ProcessAndQueuePacketForDB(packet, tcpQueue, sshHandler)
 			}
 		}
 	}

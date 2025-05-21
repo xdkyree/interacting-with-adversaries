@@ -7,8 +7,9 @@ import (
 	"log"
 	"time"
 
-	"synackspoofer/pkg/models" // Assuming models are in this path
-	"synackspoofer/pkg/utils"  // Assuming utils are in this path
+	"synackspoofer/pkg/models"
+	"synackspoofer/pkg/protocols"
+	"synackspoofer/pkg/utils"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -72,7 +73,8 @@ func Query(conn driver.Conn, query string) (driver.Rows, error) {
 
 // ProcessAndQueuePacketForDB extracts information from a gopacket.Packet,
 // converts it into a models.TcpPacket, and sends it to the tcpQueue for database saving.
-func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.TcpPacket)) {
+// Accepts an sshHandler to try and getthe command for SSH packet payloads.
+func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.TcpPacket), sshHandler *protocols.SSHHandler) {
 	timestamp := packet.Metadata().Timestamp.Unix() * 1000
 	// Get IP layer
 	ipLayer := packet.Layer(layers.LayerTypeIPv4)
@@ -125,7 +127,26 @@ func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.Tc
 			tcppacket.Urgent = tcp.Urgent
 			tcppacket.Options = utils.SerializeTCPOptions(tcp.Options)
 
-			tcppacket.Payload = b64.StdEncoding.EncodeToString(tcp.Payload)
+			// Handle payload
+			if (tcp.DstPort == 22 || tcp.SrcPort == 22) && len(tcp.Payload) > 0 {
+				commandUsedAsPayload := false
+				if sshHandler != nil {
+					if cmd, cmdOk := sshHandler.GetLastRecordedCommand(); cmdOk {
+						tcppacket.Payload = cmd
+						commandUsedAsPayload = true
+					}
+				}
+
+				if !commandUsedAsPayload {
+					// If no command was available from sshHandler, or sshHandler was nil,
+					// store the raw payload (likely encrypted SSH traffic or handshake data).
+					tcppacket.Payload = string(tcp.Payload)
+				}
+			} else if len(tcp.Payload) > 0 {
+				tcppacket.Payload = b64.StdEncoding.EncodeToString(tcp.Payload)
+			} else {
+				tcppacket.Payload = ""
+			}
 
 			tcpQueue <- tcppacket
 		}
