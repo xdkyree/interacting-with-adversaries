@@ -106,18 +106,18 @@ func uplHandler(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 }
 
-func handleLoginData(w http.ResponseWriter, r *http.Request, httpQueue chan models.HTTPRequest) {
-	username := r.FormValue("username")
-	password := r.FormValue("password")
-	userAgent := r.Header.Get("User-Agent")
+// func handleLoginData(w http.ResponseWriter, r *http.Request, httpQueue chan models.HTTPRequest) {
+// 	username := r.FormValue("username")
+// 	password := r.FormValue("password")
+// 	userAgent := r.Header.Get("User-Agent")
 
-	// TODO: Save this data to the database
-	log.Printf("Received login data from %s, UserAgent: %s, username:%s, pwd: %s time: %s\n",
-		r.RemoteAddr, userAgent, username, password, time.Now().Format(time.RFC3339))
-	log.Printf("Username: %s, Password: %s\n", username, r)
+// 	// TODO: Save this data to the database
+// 	log.Printf("Received login data from %s, UserAgent: %s, username:%s, pwd: %s time: %s\n",
+// 		r.RemoteAddr, userAgent, username, password, time.Now().Format(time.RFC3339))
+// 	log.Printf("Username: %s, Password: %s\n", username, r)
 
-	http.Redirect(w, r, "/admin", http.StatusFound)
-}
+// 	http.Redirect(w, r, "/admin", http.StatusFound)
+// }
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Received logout request from %s, UserAgent: %s, time: %s\n",
@@ -141,7 +141,7 @@ func StartHTTPServer(httpQueue chan models.HTTPRequest) {
 	http.HandleFunc("/login", loginHandler)
 
 	http.HandleFunc("/verify", func(w http.ResponseWriter, r *http.Request) {
-		handleLoginData(w, r, httpQueue)
+		saveRequestData(w, r, httpQueue)
 	})
 
 	http.HandleFunc("/verifyNewUser", func(w http.ResponseWriter, r *http.Request) {
