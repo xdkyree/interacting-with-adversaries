@@ -344,12 +344,24 @@ func (h *SSHHandler) processShell(channel ssh.Channel, clientAddr string) {
 				cmd := cmdBuffer.String()
 				if cmd != "" {
 					log.Printf("[SSH] Command from %s: %s", clientAddr, cmd)
-					h.recordCommand(clientAddr, cmd)
 
-					// Send fake response
-					channel.Write([]byte("\r\nCommand received but not executed for security reasons.\r\n$ "))
+					if cmd == "exit" {
+						channel.Write([]byte("logout\n"))
+						channel.Close()
+						return
+					} else {
+						h.recordCommand(clientAddr, cmd)
+					}
+
+					channel.Write([]byte("\r\n$ "))
 				}
 				cmdBuffer.Reset()
+
+			case 0x7F, 0x08: // Backspace
+				if cmdBuffer.Len() > 0 {
+					cmdBuffer.Truncate(cmdBuffer.Len() - 1)
+					channel.Write([]byte("\b \b"))
+				}
 
 			case '\x03': // Ctrl+C
 				channel.Write([]byte("^C\n$ "))
@@ -371,9 +383,6 @@ func (h *SSHHandler) processShell(channel ssh.Channel, clientAddr string) {
 
 // recordCommand logs commands and stores the last one
 func (h *SSHHandler) recordCommand(clientAddr string, command string) {
-	timestamp := time.Now().Format(time.RFC3339)
-	log.Printf("[SSH Command] [%s] %s: %s", timestamp, clientAddr, command)
-
 	h.lastCommandMutex.Lock()
 	h.lastCommand = command
 	h.lastCommandRecorded = true
