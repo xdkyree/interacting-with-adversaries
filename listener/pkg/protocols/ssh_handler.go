@@ -18,9 +18,12 @@ import (
 
 // SSHHandler implements ProtocolHandler for SSH packets
 type SSHHandler struct {
-	config     *ssh.ServerConfig
-	activeConn map[string]*ssh.ServerConn
-	mutex      sync.Mutex
+	config              *ssh.ServerConfig
+	activeConn          map[string]*ssh.ServerConn
+	mutex               sync.Mutex
+	lastCommand         string
+	lastCommandMutex    sync.Mutex
+	lastCommandRecorded bool
 }
 
 // NewSSHHandler creates a new SSH handler with generated server keys
@@ -361,11 +364,24 @@ func (h *SSHHandler) processShell(channel ssh.Channel, clientAddr string) {
 	}
 }
 
-// recordCommand logs commands directly to the terminal
+// recordCommand logs commands and stores the last one
 func (h *SSHHandler) recordCommand(clientAddr string, command string) {
 	timestamp := time.Now().Format(time.RFC3339)
-	// FIXME: actually store this somewhere
 	log.Printf("[SSH Command] [%s] %s: %s", timestamp, clientAddr, command)
+
+	h.lastCommandMutex.Lock()
+	h.lastCommand = command
+	h.lastCommandRecorded = true
+	h.lastCommandMutex.Unlock()
+}
+
+// GetLastRecordedCommand retrieves the last command recorded by the handler.
+// It returns the command and a boolean indicating if a command was available.
+func (h *SSHHandler) GetLastRecordedCommand() (string, bool) {
+	h.lastCommandMutex.Lock()
+	defer h.lastCommandMutex.Unlock()
+
+	return h.lastCommand, h.lastCommandRecorded
 }
 
 // HandlePacket implements the ProtocolHandler interface
@@ -382,6 +398,7 @@ func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		return nil
 	}
 
+	// FIXME: Listen for SSH packets on any port
 	// Check if this is traffic on port 22 (SSH)
 	if tcp.DstPort == 22 || tcp.SrcPort == 22 {
 		ipLayer := packet.Layer(layers.LayerTypeIPv4)

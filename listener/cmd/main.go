@@ -109,7 +109,7 @@ func main() {
 						}
 					}
 				}
-				database.ProcessAndQueuePacketForDB(packet, tcpQueue) // Use database package
+				database.ProcessAndQueuePacketForDB(packet, tcpQueue, sshHandler)
 			}
 		}
 	}
