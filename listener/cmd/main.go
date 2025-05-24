@@ -47,18 +47,20 @@ func main() {
 
 		// Initialize SSH handler if flag is set
 		var sshHandler *protocols.SSHHandler
-	
+
 		connection, err := database.Connect()
 		if err != nil {
 			log.Fatalf("Couldn't establish connection to database: %v", err)
 		}
 		database.EnsureHTTPRequestsTableExists(connection)
-		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
+		database.EnsureUploadsTableExists(connection)
+		tcpQueue := make(chan models.TcpPacket, 10000)    // Use models package
 		httpQueue := make(chan models.HTTPRequest, 10000) // Use http requests
+		uploadQueue := make(chan models.UploadRequest, 100)
 
-		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
+		go database.SaveTCPPackets(connection, tcpQueue)    // Use database package
 		go database.SaveHTTPRequests(connection, httpQueue) // Use database package
-
+		go database.SaveUploadRequests(connection, uploadQueue)
 
 		fmt.Println("Database connection set up!")
 
@@ -76,7 +78,7 @@ func main() {
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		go webserver.StartHTTPServer(httpQueue)
+		go webserver.StartHTTPServer(httpQueue, uploadQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
