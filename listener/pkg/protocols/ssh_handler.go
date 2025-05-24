@@ -1,517 +1,531 @@
 package protocols
 
 import (
-	"bytes"
-	"encoding/base64"
-	"encoding/binary"
-	"fmt"
-	"log"
-	"net"
-	"strconv"
-	"strings"
-	"synackspoofer/pkg/models"
-	"synackspoofer/pkg/utils"
-	"sync"
-	"time"
+    "bytes"
+    "encoding/binary"
+    "fmt"
+    "log"
+    "math/rand"
+    "synackspoofer/pkg/models"
+    "synackspoofer/pkg/utils"
+    "sync"
+    "time"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-	"golang.org/x/crypto/ssh"
+    "github.com/google/gopacket"
+    "github.com/google/gopacket/layers"
 )
 
 // SSHHandler implements ProtocolHandler for SSH packets
 type SSHHandler struct {
-	config              *ssh.ServerConfig
-	activeConn          map[string]*ssh.ServerConn
-	mutex               sync.Mutex
-	lastCommand         string
-	lastCommandMutex    sync.Mutex
-	lastCommandRecorded bool
-	dbQueue             chan models.TcpPacket // Add this field
+    dbQueue             chan models.TcpPacket
+    lastCommand         string
+    lastCommandRecorded bool
+    lastCommandMutex    sync.Mutex
+    streamBuffers       map[string][]byte
+    streamMutex         sync.Mutex
 }
 
-// NewSSHHandler creates a new SSH handler with generated server keys
+// NewSSHHandler creates a new SSH handler for packet-level processing
 func NewSSHHandler(dbQueue chan models.TcpPacket) *SSHHandler {
-	handler := &SSHHandler{
-		activeConn: make(map[string]*ssh.ServerConn),
-		mutex:      sync.Mutex{},
-		dbQueue:    dbQueue,
-	}
-
-	// Generate server key
-	key, err := generateSSHKey()
-	if err != nil {
-		log.Printf("Error generating SSH key: %v", err)
-		return nil
-	}
-
-	// Configure SSH server
-	config := &ssh.ServerConfig{
-		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1",
-		// Accept all key types
-		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			log.Printf("[SSH] Login attempt with key from %s", conn.RemoteAddr().String())
-			// Allow all keys but record them
-			fingerprint := ssh.FingerprintSHA256(key)
-			log.Printf("[SSH] Received public key %s from %s", fingerprint, conn.RemoteAddr().String())
-			return &ssh.Permissions{}, nil
-		},
-		// Accept any password
-		PasswordCallback: func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			username := conn.User()
-			clientIP := conn.RemoteAddr().String()
-			log.Printf("[SSH] Login attempt: %s:%s from %s", username, string(password), clientIP)
-			// Always allow
-			return &ssh.Permissions{}, nil
-		},
-	}
-
-	config.AddHostKey(key)
-	handler.config = config
-
-	// Start SSH server listener
-	go handler.startServer()
-
-	return handler
+    return &SSHHandler{
+        dbQueue:       dbQueue,
+        streamBuffers: make(map[string][]byte),
+    }
 }
 
-// generateSSHKey creates a deterministic RSA key for the SSH server
-// we do this deterministic as otherwise clients will see a different key each time
-// which will prevent them to connect if they are using default settings on most
-// SSH clients, other way would be storing the keys, but as we don't care about
-// security, we just generate a key each time
-func generateSSHKey() (ssh.Signer, error) {
-	log.Printf("[SSH] Generating deterministic host key...")
-
-	privateKeyPEM := []byte(`
------BEGIN RSA PRIVATE KEY-----
-MIICXQIBAAKBgQDI59Oit5vGWdUdSY87qzU0dNhJONiyc+i6EFsPN4qR6B/48h20
-YNfBjFof/Vxg9sZ5wQgAVYFr0/T0YfalJ9vQbE0A4YxW9RDgniZzw0Wwc15PL4fw
-mD/3zu3fiSuUsqL1gwrOnAjtvOJ5RPmqp8eEpG+VLbAkgcSDZYwjIVfniwIDAQAB
-AoGAJG5FZkA9Mx6fEoyAOKW3JCf8AGsagGGcVgEZQg0kR4j8IzxkPo1BEovM2/gp
-hDu7ieCC/uyCZ3cr+BS7kP9FUJdgJvO9iKxieWPUXp3yJOZc9JFi/G65iQe9Udbl
-VwUwegZpCrfkjv/sDNw7F1m7h1A51zIvUar4QXINVVwdiKECQQD7xkrIDUJl4S/y
-ZYR5DKhGnKHZXrX9Z7gAhU8qOavSt4Tff2l9rRHEl61Je7Kj9jF9Sh0KGPczWO6A
-nTKPT36vAkEAzEb7+5YT6jI8pDgi2oju1L2mep52R/8dkiCq0bxx/zV5R4n99RnL
-KDiZT4FWm5SkJ41l9Re9f9aXV+fM89r75QJBAMFhZ5TKYmJgGPSkNqDHMQSzT7jm
-fv/4xyJXQhvbmfbKEFudwEfQQ6JtIaMcSHSZJx/lafKUhGJC/0V3+BqM428CQQC9
-EQIOJCSAgUixMafIni52xqU8HkgZcNz8r7GKd6EG9YYvmV9sqBfpPSFgfbQcQWIB
-nZR9WSCyHnprCQcfuFGlAkANmP7/LPaQLsnpFk9pjMAz0XhxaPci5yyZY5WrSJED
-WhmgV8qIkJOsvwdT43NEJVwRxC7wgVtt+7PIN9bgzsSF
------END RSA PRIVATE KEY-----
-`)
-
-	signer, err := ssh.ParsePrivateKey(privateKeyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse private key: %v", err)
-	}
-
-	fingerprint := ssh.FingerprintSHA256(signer.PublicKey())
-	log.Printf("[SSH] Host key fingerprint: %s", fingerprint)
-
-	return signer, nil
-}
-
-// startServer starts the SSH server on port 22
-func (h *SSHHandler) startServer() {
-	const sshPort = "22"
-	listener, err := net.Listen("tcp", "0.0.0.0:"+sshPort)
-	if err != nil {
-		log.Printf("[SSH] Failed to start SSH server: %v", err)
-		log.Printf("[SSH] Note: Binding to port %s typically requires root privileges", sshPort)
-		log.Printf("[SSH] Try running the program with sudo or as root")
-		return
-	}
-
-	log.Printf("[SSH] Server listening on port %s", sshPort)
-
-	for {
-		nConn, err := listener.Accept()
-		if err != nil {
-			log.Printf("[SSH] Failed to accept connection: %v", err)
-			continue
-		}
-
-		// Handle connection in a goroutine
-		go h.handleSSHConnection(nConn)
-	}
-}
-
-// handleSSHConnection processes an incoming SSH connection
-func (h *SSHHandler) handleSSHConnection(conn net.Conn) {
-	defer conn.Close()
-
-	clientAddr := conn.RemoteAddr().String()
-	log.Printf("[SSH] New connection from %s", clientAddr)
-
-	// Perform SSH handshake
-	sshConn, chans, reqs, err := ssh.NewServerConn(conn, h.config)
-	if err != nil {
-		log.Printf("[SSH] Failed handshake with %s: %v", clientAddr, err)
-		return
-	}
-
-	log.Printf("[SSH] Successful handshake with %s (user: %s)", clientAddr, sshConn.User())
-
-	// Store connection
-	h.mutex.Lock()
-	h.activeConn[clientAddr] = sshConn
-	h.mutex.Unlock()
-
-	// Handle incoming requests
-	go h.handleRequests(reqs, clientAddr)
-
-	// Handle channels
-	go h.handleChannels(chans, clientAddr)
-
-	// Wait until connection closes
-	sshConn.Wait()
-
-	// Clean up
-	h.mutex.Lock()
-	delete(h.activeConn, clientAddr)
-	h.mutex.Unlock()
-
-	log.Printf("[SSH] Connection from %s closed", clientAddr)
-}
-
-// handleRequests processes SSH global requests
-func (h *SSHHandler) handleRequests(reqs <-chan *ssh.Request, clientAddr string) {
-	for req := range reqs {
-		log.Printf("[SSH] Global request from %s: %s", clientAddr, req.Type)
-
-		// Record request
-		h.recordCommand(clientAddr, fmt.Sprintf("Global request: %s (payload: %s)",
-			req.Type, base64.StdEncoding.EncodeToString(req.Payload)))
-
-		// Reply false to all global requests
-		if req.WantReply {
-			req.Reply(false, nil)
-		}
-	}
-}
-
-// handleChannels processes SSH channels
-func (h *SSHHandler) handleChannels(chans <-chan ssh.NewChannel, clientAddr string) {
-	for newChannel := range chans {
-		channelType := newChannel.ChannelType()
-		log.Printf("[SSH] Channel request from %s: %s", clientAddr, channelType)
-
-		// Record channel type
-		h.recordCommand(clientAddr, fmt.Sprintf("Channel request: %s", channelType))
-
-		if channelType == "session" {
-			// Accept session channels
-			channel, requests, err := newChannel.Accept()
-			if err != nil {
-				log.Printf("[SSH] Failed to accept session channel: %v", err)
-				continue
-			}
-
-			// Handle channel requests
-			go h.handleSessionRequests(channel, requests, clientAddr)
-		} else {
-			// Reject other channel types
-			newChannel.Reject(ssh.UnknownChannelType, "channel type not supported")
-		}
-	}
-}
-
-// handleSessionRequests processes requests within an SSH session
-func (h *SSHHandler) handleSessionRequests(channel ssh.Channel, reqs <-chan *ssh.Request, clientAddr string) {
-	defer channel.Close()
-
-	// Fake terminal settings
-	term := struct {
-		Term   string
-		Width  uint32
-		Height uint32
-	}{"xterm", 80, 24}
-
-	for req := range reqs {
-		log.Printf("[SSH] Session request from %s: %s", clientAddr, req.Type)
-
-		switch req.Type {
-		case "shell":
-			// Client is requesting a shell
-			if req.WantReply {
-				req.Reply(true, nil)
-			}
-
-			// Send welcome banner
-			welcomeMessage := strings.Join([]string{
-				"\r\nWelcome to Ubuntu 22.04.1 LTS (GNU/Linux 5.15.0-58-generic x86_64)",
-				"",
-				" * Documentation:  https://help.ubuntu.com",
-				" * Management:     https://landscape.canonical.com",
-				" * Support:        https://ubuntu.com/advantage",
-				"",
-				fmt.Sprintf("Last login: %s from %s", time.Now().Format(time.RFC1123), strings.Split(clientAddr, ":")[0]),
-				"",
-			}, "\r\n")
-
-			channel.Write([]byte(welcomeMessage))
-			channel.Write([]byte("$ "))
-
-			// Handle commands in a separate goroutine
-			go h.processShell(channel, clientAddr)
-
-		case "exec":
-			// Client is requesting command execution
-			if len(req.Payload) >= 4 {
-				payloadLen := binary.BigEndian.Uint32(req.Payload[:4])
-				command := string(req.Payload[4 : 4+payloadLen])
-
-				log.Printf("[SSH] Exec request from %s: %s", clientAddr, command)
-				h.recordCommand(clientAddr, fmt.Sprintf("exec: %s", command))
-
-				// Send a fake response
-				channel.Write([]byte("\r\nCommand received but not executed for security reasons.\r\n$ "))
-				channel.CloseWrite()
-
-				if req.WantReply {
-					req.Reply(true, nil)
-				}
-			}
-
-		case "pty-req":
-			// Client is requesting a PTY
-			if req.WantReply {
-				req.Reply(true, nil)
-			}
-
-			// Parse terminal settings if needed
-			if len(req.Payload) >= 4 {
-				term.Term = string(req.Payload[4 : bytes.IndexByte(req.Payload[4:], 0)+4])
-				w := binary.BigEndian.Uint32(req.Payload[bytes.IndexByte(req.Payload[4:], 0)+5:])
-				h := binary.BigEndian.Uint32(req.Payload[bytes.IndexByte(req.Payload[4:], 0)+9:])
-				term.Width, term.Height = w, h
-
-				log.Printf("[SSH] Terminal request: %s (%dx%d)", term.Term, term.Width, term.Height)
-			}
-
-		case "window-change":
-			if len(req.Payload) >= 16 {
-				// Move to beginning of line and clear it
-				channel.Write([]byte("\r\033[2K$ "))
-			}
-			if req.WantReply {
-				req.Reply(true, nil)
-			}
-		case "env":
-			// Client is setting an environment variable
-			if len(req.Payload) >= 8 {
-				nameLen := binary.BigEndian.Uint32(req.Payload[:4])
-				name := string(req.Payload[4 : 4+nameLen])
-
-				valueLen := binary.BigEndian.Uint32(req.Payload[4+nameLen : 8+nameLen])
-				value := string(req.Payload[8+nameLen : 8+nameLen+valueLen])
-
-				log.Printf("[SSH] Environment variable from %s: %s=%s", clientAddr, name, value)
-				h.recordCommand(clientAddr, fmt.Sprintf("env: %s=%s", name, value))
-			}
-
-			if req.WantReply {
-				req.Reply(true, nil)
-			}
-
-		default:
-			// Unknown request type
-			if req.WantReply {
-				req.Reply(false, nil)
-			}
-		}
-	}
-}
-
-// processShell handles shell input and captures commands
-func (h *SSHHandler) processShell(channel ssh.Channel, clientAddr string) {
-	var cmdBuffer bytes.Buffer
-	buffer := make([]byte, 1024)
-
-	for {
-		n, err := channel.Read(buffer)
-		if err != nil {
-			break
-		}
-
-		for i := 0; i < n; i++ {
-			c := buffer[i]
-
-			switch c {
-			case '\n', '\r':
-				// Command completed
-				cmd := cmdBuffer.String()
-				if cmd != "" {
-					log.Printf("[SSH] Command from %s: %s", clientAddr, cmd)
-
-					if cmd == "exit" {
-						channel.Write([]byte("logout\n"))
-						channel.Close()
-						return
-					} else {
-						h.recordCommand(clientAddr, cmd)
-					}
-
-					channel.Write([]byte("\r\n$ "))
-				}
-				cmdBuffer.Reset()
-
-			case 0x7F, 0x08: // Backspace
-				if cmdBuffer.Len() > 0 {
-					cmdBuffer.Truncate(cmdBuffer.Len() - 1)
-					channel.Write([]byte("\b \b"))
-				}
-
-			case '\x03': // Ctrl+C
-				channel.Write([]byte("^C\n$ "))
-				cmdBuffer.Reset()
-
-			case '\x04': // Ctrl+D (EOF)
-				channel.Write([]byte("logout\n"))
-				channel.Close()
-				return
-
-			default:
-				// Echo the character back to the client
-				channel.Write([]byte{c})
-				cmdBuffer.WriteByte(c)
-			}
-		}
-	}
-}
-
-// recordCommand logs commands and stores the last one
-func (h *SSHHandler) recordCommand(clientAddr string, command string) {
-	h.lastCommandMutex.Lock()
-	h.lastCommand = command
-	h.lastCommandRecorded = true
-	h.lastCommandMutex.Unlock()
-
-	// Save to database if queue is available
-	if h.dbQueue != nil {
-		host, portStr, err := net.SplitHostPort(clientAddr)
-		if err != nil {
-			log.Printf("Error parsing client address %s: %v", clientAddr, err)
-			return
-		}
-
-		port, err := strconv.ParseUint(portStr, 10, 16)
-		if err != nil {
-			log.Printf("Error parsing port number %s: %v", portStr, err)
-			return
-		}
-
-		// Parse the source IP
-		ip := net.ParseIP(host)
-		if ip == nil {
-			log.Printf("Error parsing IP address %s", host)
-			return
-		}
-
-		// Convert to IPv4 if possible, or use placeholder for IPv6
-		var srcIP uint32
-		if ipv4 := ip.To4(); ipv4 != nil {
-			srcIP = utils.Ip2int(ipv4)
-		} else {
-			// Use a placeholder for IPv6 addresses. Not sure if this is the best way
-			log.Printf("IPv6 address detected: %s, using placeholder", host)
-			srcIP = utils.Ip2int(net.ParseIP("10.1.1.1").To4())
-		}
-
-		// Create TCP packet record
-		tcppacket := models.TcpPacket{
-			IpPacket: models.IpPacket{
-				Packet: models.Packet{
-					Timestamp: time.Now().UnixNano() / 1000000,
-				},
-				SrcIP:    srcIP,
-				// I believe the telescope will use range of IP addresses and we 
-				// cannot get DstIP from the packet here anymore. So, I'm hardcoding
-				// this IP which will also allow us to filter out SSH commands.
-				DstIP:    utils.Ip2int(net.ParseIP("192.168.97.3").To4()),
-				Protocol: 6, // TCP
-			},
-			SrcPort: uint16(port),
-			DstPort: 22, // SSH port
-			Payload: command,
-			PSH:     true,
-			ACK:     true,
-		}
-
-		log.Printf("Saving SSH command to database: %s", command)
-		h.dbQueue <- tcppacket
-	}
-}
-
-// GetLastRecordedCommand retrieves the last command recorded by the handler.
-// It returns the command and a boolean indicating if a command was available.
-func (h *SSHHandler) GetLastRecordedCommand() (string, bool) {
-	h.lastCommandMutex.Lock()
-	defer h.lastCommandMutex.Unlock()
-
-	return h.lastCommand, h.lastCommandRecorded
-}
-
-// HandlePacket implements the ProtocolHandler interface
+// HandlePacket processes SSH packets and crafts responses
 func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byte) error {
-	// For SSH, most of the handling is done by the direct TCP listener.
-	// This method is mainly for protocol recognition and initial packet handling.
-	tcpLayer := packet.Layer(layers.LayerTypeTCP)
-	if tcpLayer == nil {
-		return nil // Not a TCP packet
-	}
+    tcpLayer := packet.Layer(layers.LayerTypeTCP)
+    if tcpLayer == nil {
+        return nil
+    }
 
-	tcp, ok := tcpLayer.(*layers.TCP)
-	if !ok {
-		return nil
-	}
+    tcp, ok := tcpLayer.(*layers.TCP)
+    if !ok {
+        return nil
+    }
 
-	// FIXME: Listen for SSH packets on any port
-	// Check if this is traffic on port 22 (SSH)
-	if tcp.DstPort == 22 || tcp.SrcPort == 22 {
-		ipLayer := packet.Layer(layers.LayerTypeIPv4)
-		if ipLayer == nil {
-			return nil
-		}
+    ipLayer := packet.Layer(layers.LayerTypeIPv4)
+    if ipLayer == nil {
+        return nil
+    }
 
-		ip, ok := ipLayer.(*layers.IPv4)
-		if !ok {
-			return nil
-		}
+    ip, ok := ipLayer.(*layers.IPv4)
+    if !ok {
+        return nil
+    }
 
-		// Log the SSH packet (not handled here since we have the separate TCP listener)
-		log.Printf("[SSH Packet] %s:%d -> %s:%d, flags: %s",
-			ip.SrcIP, tcp.SrcPort, ip.DstIP, tcp.DstPort, tcpFlagsToString(tcp))
-	}
+    // Handle SYN packets (initial connection attempt)
+    if tcp.SYN && !tcp.ACK {
+        response := h.craftSynAckResponse(packet, ip, tcp)
+        if response == nil {
+            return fmt.Errorf("failed to craft SYN-ACK response")
+        }
+        packetQueue <- response
+        return nil
 
-	return nil
+    } else if tcp.ACK && len(tcp.Payload) > 0 {
+        h.handleSSHDataFromACK(packet, ip, tcp, packetQueue)
+    }
+
+    return nil
 }
 
-// tcpFlagsToString converts TCP flags to a readable string
-func tcpFlagsToString(tcp *layers.TCP) string {
-	flags := ""
-	if tcp.FIN {
-		flags += "FIN,"
-	}
-	if tcp.SYN {
-		flags += "SYN,"
-	}
-	if tcp.RST {
-		flags += "RST,"
-	}
-	if tcp.PSH {
-		flags += "PSH,"
-	}
-	if tcp.ACK {
-		flags += "ACK,"
-	}
-	if tcp.URG {
-		flags += "URG,"
-	}
+// craftSynAckResponse creates a SYN-ACK response with proper MAC addresses
+func (h *SSHHandler) craftSynAckResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
+    ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
+    if ethLayer == nil {
+        return nil
+    }
 
-	if len(flags) > 0 {
-		return flags[:len(flags)-1]
-	}
-	return "none"
+    ethernet, ok := ethLayer.(*layers.Ethernet)
+    if !ok {
+        return nil
+    }
+
+    ethResponseLayer := &layers.Ethernet{
+        SrcMAC:       ethernet.DstMAC,
+        DstMAC:       ethernet.SrcMAC,
+        EthernetType: layers.EthernetTypeIPv4,
+    }
+
+    ipLayer := &layers.IPv4{
+        Version:  4,
+        IHL:      5,
+        TTL:      64,
+        Protocol: layers.IPProtocolTCP,
+        SrcIP:    originalIP.DstIP,
+        DstIP:    originalIP.SrcIP,
+    }
+
+    tcpLayer := &layers.TCP{
+        SrcPort: originalTCP.DstPort,
+        DstPort: originalTCP.SrcPort,
+        Seq:     rand.Uint32(),
+        Ack:     originalTCP.Seq + 1,
+        SYN:     true,
+        ACK:     true,
+        Window:  65535,
+    }
+
+    tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+    buffer := gopacket.NewSerializeBuffer()
+    options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+    err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer)
+    if err != nil {
+        log.Printf("Error serializing SYN-ACK packet: %v", err)
+        return nil
+    }
+
+    return buffer.Bytes()
+}
+
+// handleSSHDataFromACK handles ACK packets with SSH payload
+func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
+    payload := tcp.Payload
+
+    if len(payload) > 0 {
+        // Handle SSH version exchange
+        if bytes.HasPrefix(payload, []byte("SSH-")) {
+            versionResponse := h.craftSSHVersionResponse(packet, ip, tcp)
+            if versionResponse != nil {
+                packetQueue <- versionResponse
+            }
+            return
+        }
+
+        // Handle SSH binary protocol messages with stream reassembly
+        if len(payload) >= 4 {
+            streamKey := fmt.Sprintf("%s:%d->%s:%d", ip.SrcIP.String(), tcp.SrcPort, ip.DstIP.String(), tcp.DstPort)
+
+            h.streamMutex.Lock()
+
+            // Append new data to stream buffer
+            if existingBuffer, exists := h.streamBuffers[streamKey]; exists {
+                h.streamBuffers[streamKey] = append(existingBuffer, payload...)
+            } else {
+                h.streamBuffers[streamKey] = make([]byte, len(payload))
+                copy(h.streamBuffers[streamKey], payload)
+            }
+
+            completeBuffer := h.streamBuffers[streamKey]
+            h.streamMutex.Unlock()
+
+            // Parse complete SSH packets from the buffer
+            for len(completeBuffer) >= 4 {
+                packetLength := binary.BigEndian.Uint32(completeBuffer[0:4])
+                expectedTotalLength := int(packetLength) + 4
+
+                if len(completeBuffer) >= expectedTotalLength {
+                    // We have a complete SSH packet
+                    completePacket := completeBuffer[:expectedTotalLength]
+                    sshMessage := completePacket[4:]
+
+                    // Process the complete SSH message
+                    h.extractAndRecordSSHCommands(ip, tcp, sshMessage)
+                    h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue)
+
+                    // Remove the processed packet from buffer
+                    completeBuffer = completeBuffer[expectedTotalLength:]
+
+                    h.streamMutex.Lock()
+                    if len(completeBuffer) > 0 {
+                        h.streamBuffers[streamKey] = completeBuffer
+                    } else {
+                        delete(h.streamBuffers, streamKey)
+                    }
+                    h.streamMutex.Unlock()
+                } else {
+                    // Incomplete packet, wait for more data
+                    break
+                }
+            }
+        }
+    }
+}
+
+// extractAndRecordSSHCommands extracts SSH commands from packets and saves them to database
+func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte) {
+    if len(sshPayload) < 1 {
+        return
+    }
+
+    messageType := sshPayload[0]
+
+    switch messageType {
+    case 98: // SSH_MSG_CHANNEL_DATA - contains actual commands
+        if len(sshPayload) >= 9 {
+            dataLength := binary.BigEndian.Uint32(sshPayload[5:9])
+            if len(sshPayload) >= int(9+dataLength) {
+                commandData := string(sshPayload[9 : 9+dataLength])
+
+                if h.isValidCommand(commandData) {
+                    h.saveSSHPacketToDatabase(ip, tcp, commandData)
+                    log.Printf("[SSH Command] %s -> %s: %s", ip.SrcIP.String(), ip.DstIP.String(), commandData)
+                }
+            }
+        }
+    case 94: // SSH_MSG_CHANNEL_REQUEST - might contain exec requests
+        if len(sshPayload) >= 13 {
+            requestTypeLength := binary.BigEndian.Uint32(sshPayload[5:9])
+            if len(sshPayload) >= int(9+requestTypeLength) {
+                requestType := string(sshPayload[9 : 9+requestTypeLength])
+                if requestType == "exec" {
+                    commandStart := 9 + requestTypeLength + 1
+                    if len(sshPayload) >= int(commandStart+4) {
+                        commandLength := binary.BigEndian.Uint32(sshPayload[commandStart : commandStart+4])
+                        if len(sshPayload) >= int(commandStart+4+commandLength) {
+                            command := string(sshPayload[commandStart+4 : commandStart+4+commandLength])
+                            h.saveSSHPacketToDatabase(ip, tcp, command)
+                            log.Printf("[SSH Exec] %s -> %s: %s", ip.SrcIP.String(), ip.DstIP.String(), command)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// isValidCommand checks if the extracted data looks like a valid command
+func (h *SSHHandler) isValidCommand(data string) bool {
+    if len(data) == 0 || len(data) > 1000 {
+        return false
+    }
+
+    printableChars := 0
+    for _, char := range data {
+        if char >= 32 && char <= 126 {
+            printableChars++
+        }
+    }
+
+    return float64(printableChars)/float64(len(data)) > 0.7
+}
+
+// saveSSHPacketToDatabase saves the actual SSH packet with extracted command to database
+func (h *SSHHandler) saveSSHPacketToDatabase(ip *layers.IPv4, tcp *layers.TCP, command string) {
+    if h.dbQueue != nil {
+        tcppacket := models.TcpPacket{
+            IpPacket: models.IpPacket{
+                Packet: models.Packet{
+                    Timestamp: time.Now().UnixNano() / 1000000,
+                },
+                SrcIP:      utils.Ip2int(ip.SrcIP),
+                DstIP:      utils.Ip2int(ip.DstIP),
+                Protocol:   uint8(ip.Protocol),
+                IHL:        ip.IHL,
+                TOS:        ip.TOS,
+                Length:     ip.Length,
+                IpId:       ip.Id,
+                Flags:      uint8(ip.Flags),
+                FragOffset: ip.FragOffset,
+                TTL:        ip.TTL,
+                Checksum:   ip.Checksum,
+            },
+            SrcPort:     uint16(tcp.SrcPort),
+            DstPort:     uint16(tcp.DstPort),
+            Seq:         tcp.Seq,
+            Ack:         tcp.Ack,
+            DataOffset:  tcp.DataOffset,
+            SYN:         tcp.SYN,
+            ACK:         tcp.ACK,
+            RST:         tcp.RST,
+            FIN:         tcp.FIN,
+            PSH:         tcp.PSH,
+            URG:         tcp.URG,
+            ECE:         tcp.ECE,
+            CWR:         tcp.CWR,
+            NS:          tcp.NS,
+            Window:      tcp.Window,
+            TCPChecksum: tcp.Checksum,
+            Urgent:      tcp.Urgent,
+            Payload:     command,
+        }
+
+        h.dbQueue <- tcppacket
+
+        h.lastCommandMutex.Lock()
+        h.lastCommand = command
+        h.lastCommandRecorded = true
+        h.lastCommandMutex.Unlock()
+    }
+}
+
+// GetLastRecordedCommand retrieves the last command recorded by the handler
+func (h *SSHHandler) GetLastRecordedCommand() (string, bool) {
+    h.lastCommandMutex.Lock()
+    defer h.lastCommandMutex.Unlock()
+
+    return h.lastCommand, h.lastCommandRecorded
+}
+
+// craftSSHVersionResponse creates SSH version response with proper MAC addresses
+func (h *SSHHandler) craftSSHVersionResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
+    sshVersion := "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1\r\n"
+
+    ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
+    if ethLayer == nil {
+        return nil
+    }
+
+    ethernet, ok := ethLayer.(*layers.Ethernet)
+    if !ok {
+        return nil
+    }
+
+    ethResponseLayer := &layers.Ethernet{
+        SrcMAC:       ethernet.DstMAC,
+        DstMAC:       ethernet.SrcMAC,
+        EthernetType: layers.EthernetTypeIPv4,
+    }
+
+    ipLayer := &layers.IPv4{
+        Version:  4,
+        IHL:      5,
+        TTL:      64,
+        Protocol: layers.IPProtocolTCP,
+        SrcIP:    originalIP.DstIP,
+        DstIP:    originalIP.SrcIP,
+    }
+
+    tcpLayer := &layers.TCP{
+        SrcPort: originalTCP.DstPort,
+        DstPort: originalTCP.SrcPort,
+        Seq:     originalTCP.Ack,
+        Ack:     originalTCP.Seq + uint32(len(originalTCP.Payload)),
+        PSH:     true,
+        ACK:     true,
+        Window:  65535,
+    }
+
+    tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+    buffer := gopacket.NewSerializeBuffer()
+    options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+    err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer, gopacket.Payload(sshVersion))
+    if err != nil {
+        log.Printf("Error serializing SSH version response: %v", err)
+        return nil
+    }
+
+    return buffer.Bytes()
+}
+
+// craftKexInitResponse creates KEXINIT response with proper MAC addresses
+func (h *SSHHandler) craftKexInitResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
+    kexInit := []byte{
+        0x14, // SSH_MSG_KEXINIT (20)
+
+        // 16 bytes random cookie
+        0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+
+        // KEX algorithms - "diffie-hellman-group1-sha1"
+        0x00, 0x00, 0x00, 0x18, // length: 24 bytes
+        'd', 'i', 'f', 'f', 'i', 'e', '-', 'h', 'e', 'l', 'l', 'm', 'a', 'n', '-',
+        'g', 'r', 'o', 'u', 'p', '1', '-', 's', 'h', 'a', '1',
+
+        // Host key algorithms - "ssh-rsa"
+        0x00, 0x00, 0x00, 0x07,
+        's', 's', 'h', '-', 'r', 's', 'a',
+
+        // Encryption client-to-server - "aes128-ctr"
+        0x00, 0x00, 0x00, 0x0a,
+        'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
+
+        // Encryption server-to-client - "aes128-ctr"
+        0x00, 0x00, 0x00, 0x0a,
+        'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
+
+        // MAC client-to-server - "hmac-sha1"
+        0x00, 0x00, 0x00, 0x09,
+        'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '1',
+
+        // MAC server-to-client - "hmac-sha1"
+        0x00, 0x00, 0x00, 0x09,
+        'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '1',
+
+        // Compression client-to-server - "none"
+        0x00, 0x00, 0x00, 0x04,
+        'n', 'o', 'n', 'e',
+
+        // Compression server-to-client - "none"
+        0x00, 0x00, 0x00, 0x04,
+        'n', 'o', 'n', 'e',
+
+        // Languages client-to-server (empty)
+        0x00, 0x00, 0x00, 0x00,
+
+        // Languages server-to-client (empty)
+        0x00, 0x00, 0x00, 0x00,
+
+        // First KEX packet follows
+        0x00,
+
+        // Reserved
+        0x00, 0x00, 0x00, 0x00,
+    }
+
+    payload := kexInit
+    payloadLength := len(payload)
+
+    // Calculate SSH packet padding (minimum 4 bytes, multiple of 8)
+    blockSize := 8
+    totalWithoutLength := 1 + payloadLength
+    paddingLength := blockSize - (totalWithoutLength % blockSize)
+    if paddingLength < 4 {
+        paddingLength += blockSize
+    }
+
+    packetLength := 1 + payloadLength + paddingLength
+
+    packet := make([]byte, 4+packetLength)
+
+    // SSH packet structure: [length][padding_length][payload][padding]
+    binary.BigEndian.PutUint32(packet[0:4], uint32(packetLength))
+    packet[4] = byte(paddingLength)
+    copy(packet[5:], payload)
+
+    // Add padding
+    for i := 0; i < paddingLength; i++ {
+        packet[5+payloadLength+i] = 0x00
+    }
+
+    return h.craftTCPResponse(originalPacket, originalIP, originalTCP, packet)
+}
+
+// parseSSHMessage parses SSH binary messages and responds appropriately
+func (h *SSHHandler) parseSSHMessage(packet gopacket.Packet, payload []byte, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
+    if len(payload) < 2 {
+        return
+    }
+
+    paddingLength := payload[0]
+    messageType := payload[1]
+
+    expectedContentLength := len(payload) - int(paddingLength)
+    if expectedContentLength < 1 {
+        return
+    }
+
+    switch messageType {
+    case 20: // SSH_MSG_KEXINIT
+        response := h.craftKexInitResponse(packet, ip, tcp)
+        if response != nil {
+            packetQueue <- response
+        }
+
+    default:
+        // For now, just acknowledge other message types
+        response := h.craftGenericSSHResponse(packet, ip, tcp)
+        if response != nil {
+            packetQueue <- response
+        }
+    }
+}
+
+// craftGenericSSHResponse creates generic SSH responses
+func (h *SSHHandler) craftGenericSSHResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
+    sshAck := []byte{
+        0x00, 0x00, 0x00, 0x06, // packet length
+        0x04,                   // padding length
+        0x01,                   // Generic SSH message
+        0x00, 0x00, 0x00, 0x00, // padding
+    }
+
+    return h.craftTCPResponse(originalPacket, originalIP, originalTCP, sshAck)
+}
+
+// craftTCPResponse is a helper method for TCP responses with MAC addresses
+func (h *SSHHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, sshPayload []byte) []byte {
+    ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
+    if ethLayer == nil {
+        return nil
+    }
+
+    ethernet, ok := ethLayer.(*layers.Ethernet)
+    if !ok {
+        return nil
+    }
+
+    ethResponseLayer := &layers.Ethernet{
+        SrcMAC:       ethernet.DstMAC,
+        DstMAC:       ethernet.SrcMAC,
+        EthernetType: layers.EthernetTypeIPv4,
+    }
+
+    ipLayer := &layers.IPv4{
+        Version:  4,
+        IHL:      5,
+        TTL:      64,
+        Protocol: layers.IPProtocolTCP,
+        SrcIP:    originalIP.DstIP,
+        DstIP:    originalIP.SrcIP,
+    }
+
+    tcpLayer := &layers.TCP{
+        SrcPort: originalTCP.DstPort,
+        DstPort: originalTCP.SrcPort,
+        Seq:     originalTCP.Ack,
+        Ack:     originalTCP.Seq + uint32(len(originalTCP.Payload)),
+        PSH:     len(sshPayload) > 0,
+        ACK:     true,
+        Window:  65535,
+    }
+
+    tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+    buffer := gopacket.NewSerializeBuffer()
+    options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+    err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer, gopacket.Payload(sshPayload))
+    if err != nil {
+        log.Printf("Error serializing TCP response: %v", err)
+        return nil
+    }
+
+    return buffer.Bytes()
 }
