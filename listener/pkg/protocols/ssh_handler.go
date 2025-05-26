@@ -2,35 +2,80 @@ package protocols
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	crand "crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"log"
-	"math/rand"
+	mrand "math/rand"
 	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/utils"
 	"sync"
 	"time"
+	"golang.org/x/crypto/curve25519"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
 
+// Hardcoded Ed25519 key pair for testing
+var (
+    // Private key (seed) for Ed25519
+    ed25519PrivateKeySeed = []byte{
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
+    }
+)
+
 // SSHHandler implements ProtocolHandler for SSH packets
 type SSHHandler struct {
-	dbQueue             chan models.TcpPacket
-	lastCommand         string
-	lastCommandRecorded bool
-	lastCommandMutex    sync.Mutex
-	streamBuffers       map[string][]byte
-	streamMutex         sync.Mutex
+    dbQueue             chan models.TcpPacket
+    lastCommand         string
+    lastCommandRecorded bool
+    lastCommandMutex    sync.Mutex
+    streamBuffers       map[string][]byte
+    streamMutex         sync.Mutex
+    curve25519Private   [32]byte
+    curve25519Public    [32]byte
+    ed25519Signer       ssh.Signer
 }
 
 // NewSSHHandler creates a new SSH handler for packet-level processing
 func NewSSHHandler(dbQueue chan models.TcpPacket) *SSHHandler {
-	return &SSHHandler{
-		dbQueue:       dbQueue,
-		streamBuffers: make(map[string][]byte),
-	}
+    h := &SSHHandler{
+        dbQueue:       dbQueue,
+        streamBuffers: make(map[string][]byte),
+    }
+    // Generate Curve25519 key pair for this session
+    privateKey := make([]byte, 32)
+    if _, err := crand.Read(privateKey); err != nil {
+        log.Printf("Failed to generate Curve25519 private key: %v", err)
+        return h
+    }
+    copy(h.curve25519Private[:], privateKey)
+    if pubKey, err := curve25519.X25519(privateKey, curve25519.Basepoint); err != nil {
+        log.Printf("Failed to generate Curve25519 public key: %v", err)
+        return h
+    } else {
+        copy(h.curve25519Public[:], pubKey)
+    }
+
+    // Initialize Ed25519 signer from the hardcoded private key seed
+    _, priv, err := ed25519.GenerateKey(bytes.NewReader(ed25519PrivateKeySeed))
+    if err != nil {
+        log.Printf("Failed to generate Ed25519 key pair: %v", err)
+        return h
+    }
+    h.ed25519Signer, err = ssh.NewSignerFromKey(priv)
+    if err != nil {
+        log.Printf("Failed to create Ed25519 SSH signer: %v", err)
+        return h
+    }
+
+    return h
 }
 
 // HandlePacket processes SSH packets and crafts responses
@@ -101,7 +146,7 @@ func (h *SSHHandler) craftSynAckResponse(originalPacket gopacket.Packet, origina
 	tcpLayer := &layers.TCP{
 		SrcPort: originalTCP.DstPort,
 		DstPort: originalTCP.SrcPort,
-		Seq:     rand.Uint32(),
+		Seq:     mrand.Uint32(),
 		Ack:     originalTCP.Seq + 1,
 		SYN:     true,
 		ACK:     true,
@@ -450,32 +495,51 @@ func (h *SSHHandler) craftKexInitResponse(originalPacket gopacket.Packet, origin
 
 // parseSSHMessage parses SSH binary messages and responds appropriately
 func (h *SSHHandler) parseSSHMessage(packet gopacket.Packet, payload []byte, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
-	if len(payload) < 2 {
-		return
-	}
+    if len(payload) < 2 {
+        return
+    }
 
-	paddingLength := payload[0]
-	messageType := payload[1]
+    paddingLength := payload[0]
+    messageType := payload[1]
 
-	expectedContentLength := len(payload) - int(paddingLength)
-	if expectedContentLength < 1 {
-		return
-	}
+    expectedContentLength := len(payload) - int(paddingLength)
+    if expectedContentLength < 1 {
+        return
+    }
 
-	switch messageType {
-	case 20: // SSH_MSG_KEXINIT
-		response := h.craftKexInitResponse(packet, ip, tcp)
-		if response != nil {
-			packetQueue <- response
-		}
+    switch messageType {
+    case 20: // SSH_MSG_KEXINIT
+        response := h.craftKexInitResponse(packet, ip, tcp)
+        if response != nil {
+            packetQueue <- response
+        }
 
-	default:
-		// For now, just acknowledge other message types
-		response := h.craftGenericSSHResponse(packet, ip, tcp)
-		if response != nil {
-			packetQueue <- response
-		}
-	}
+    case 30: // SSH2_MSG_KEX_ECDH_INIT
+        // Extract client's ephemeral public key (Q_C)
+        if len(payload) < 6 {
+            return
+        }
+        clientPublicKeyLength := binary.BigEndian.Uint32(payload[2:6])
+        if len(payload) < int(6+clientPublicKeyLength) {
+            return
+        }
+        clientPublicKey := payload[6 : 6+clientPublicKeyLength]
+        if len(clientPublicKey) != 32 { // Curve25519 public key must be 32 bytes
+            return
+        }
+
+        response := h.craftKexECDHReply(packet, ip, tcp, clientPublicKey)
+        if response != nil {
+            packetQueue <- response
+        }
+
+    default:
+        // For now, just acknowledge other message types
+        response := h.craftGenericSSHResponse(packet, ip, tcp)
+        if response != nil {
+            packetQueue <- response
+        }
+    }
 }
 
 // craftGenericSSHResponse creates generic SSH responses
@@ -547,4 +611,91 @@ func (h *SSHHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP
 	}
 
 	return buffer.Bytes()
+}
+
+func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, clientPublicKey []byte) []byte {
+    // Log clientPublicKey to avoid unused parameter warning (minimal usage)
+    log.Printf("Received client public key (for debugging): %x", clientPublicKey)
+
+    // Host key (K_S): Use the public key from the signer
+    // Format: string [ "ssh-ed25519" (string) + public key (string) ]
+    hostPublicKey := h.ed25519Signer.PublicKey()
+    // Marshal the public key into SSH wire format: string "ssh-ed25519" + string raw_key
+    hostKeyBytes := hostPublicKey.Marshal()
+    // The marshaled format is already correct for K_S, just wrap it in a string (length prefix)
+    hostKey := make([]byte, 4+len(hostKeyBytes))
+    binary.BigEndian.PutUint32(hostKey[0:4], uint32(len(hostKeyBytes))) // Length of the host key string
+    copy(hostKey[4:], hostKeyBytes)
+    log.Printf("Serialized host key (K_S): %x", hostKey)
+
+    // Server's ephemeral public key (Q_S, Curve25519)
+    // Format: string [ 32-byte key ]
+    serverPublicKey := make([]byte, 4+32)
+    binary.BigEndian.PutUint32(serverPublicKey[0:4], 32) // Key length
+    copy(serverPublicKey[4:], h.curve25519Public[:])
+    log.Printf("Serialized server public key (Q_S): %x", serverPublicKey)
+
+    // For the signature, we need to compute the exchange hash H
+    // H = hash(V_C || V_S || I_C || I_S || K_S || Q_C || Q_S || K)
+    // For simplicity, use a dummy hash (in a real implementation, compute H properly)
+    exchangeHash := make([]byte, 32)
+    if _, err := crand.Read(exchangeHash); err != nil {
+        log.Printf("Failed to generate dummy exchange hash: %v", err)
+        return nil
+    }
+
+    // Sign the exchange hash with the precomputed Ed25519 signer
+    signature, err := h.ed25519Signer.Sign(crand.Reader, exchangeHash)
+    if err != nil {
+        log.Printf("Failed to sign exchange hash: %v", err)
+        return nil
+    }
+
+    // Serialize the signature
+    // Format: string [ "ssh-ed25519" (string) + signature (string) ]
+    sig := make([]byte, 4+11+4+uint32(len(signature.Blob)))
+    binary.BigEndian.PutUint32(sig[0:4], 11+4+uint32(len(signature.Blob))) // Total length of signature string
+    copy(sig[4:15], []byte("ssh-ed25519"))
+    binary.BigEndian.PutUint32(sig[15:19], uint32(len(signature.Blob)))
+    copy(sig[19:], signature.Blob)
+    log.Printf("Serialized signature: %x", sig)
+
+    // Construct the payload for SSH2_MSG_KEX_ECDH_REPLY (type 31)
+    payload := []byte{0x1F} // Message type
+    payload = append(payload, hostKey...)
+    payload = append(payload, serverPublicKey...)
+    payload = append(payload, sig...)
+    log.Printf("Constructed payload: %x", payload)
+
+    // SSH Binary Packet Wrapping (RFC 4253, Section 6)
+    blockSize := 8 // Minimum block size for SSH
+    totalLength := 4 + 1 + len(payload) // packet_length (4) + padding_length (1) + payload
+    paddingLength := blockSize - (totalLength % blockSize)
+    if paddingLength < 4 {
+        paddingLength += blockSize
+    }
+
+    contentLength := 1 + len(payload) + paddingLength // padding_length + payload + padding
+    totalLength = 4 + contentLength // packet_length + content
+
+    packet := make([]byte, totalLength)
+
+    // 4-byte packet_length (excludes itself)
+    binary.BigEndian.PutUint32(packet[0:4], uint32(contentLength))
+
+    // 1-byte padding_length
+    packet[4] = byte(paddingLength)
+
+    // Payload
+    copy(packet[5:], payload)
+
+    // Padding (zero-filled)
+    paddingStart := 5 + len(payload)
+    for i := 0; i < paddingLength; i++ {
+        packet[paddingStart+i] = 0x00
+    }
+
+    log.Printf("Final packet: %x", packet)
+
+    return h.craftTCPResponse(originalPacket, ip, tcp, packet)
 }
