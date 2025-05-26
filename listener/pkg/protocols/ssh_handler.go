@@ -651,13 +651,39 @@ func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layer
         return nil
     }
 
-    // Serialize the signature
-    // Format: string [ "ssh-ed25519" (string) + signature (string) ]
-    sig := make([]byte, 4+11+4+uint32(len(signature.Blob)))
-    binary.BigEndian.PutUint32(sig[0:4], 11+4+uint32(len(signature.Blob))) // Total length of signature string
-    copy(sig[4:15], []byte("ssh-ed25519"))
-    binary.BigEndian.PutUint32(sig[15:19], uint32(len(signature.Blob)))
-    copy(sig[19:], signature.Blob)
+    // Serialize the signature for SSH2_MSG_KEX_ECDH_REPLY
+    // The signature field should be: string [ string algorithm_name + string signature_blob ]
+    // For Ed25519: algorithm = "ssh-ed25519", signature_blob = 64 bytes
+    algorithmName := "ssh-ed25519"
+    
+    // Extract just the signature bytes (last 64 bytes of signature.Blob)
+    if len(signature.Blob) < 64 {
+        log.Printf("Invalid signature length: %d", len(signature.Blob))
+        return nil
+    }
+    rawSignature := signature.Blob[len(signature.Blob)-64:]
+    
+    // Construct the signature field: string [ string algorithm + string raw_signature ]
+    sigField := make([]byte, 0)
+    
+    // Add algorithm name as string
+    algBytes := []byte(algorithmName)
+    algLength := make([]byte, 4)
+    binary.BigEndian.PutUint32(algLength, uint32(len(algBytes)))
+    sigField = append(sigField, algLength...)
+    sigField = append(sigField, algBytes...)
+    
+    // Add raw signature as string
+    rawSigLength := make([]byte, 4)
+    binary.BigEndian.PutUint32(rawSigLength, 64)
+    sigField = append(sigField, rawSigLength...)
+    sigField = append(sigField, rawSignature...)
+    
+    // Wrap the entire signature field as a string
+    sig := make([]byte, 4+len(sigField))
+    binary.BigEndian.PutUint32(sig[0:4], uint32(len(sigField)))
+    copy(sig[4:], sigField)
+    
     log.Printf("Serialized signature: %x", sig)
 
     // Construct the payload for SSH2_MSG_KEX_ECDH_REPLY (type 31)
