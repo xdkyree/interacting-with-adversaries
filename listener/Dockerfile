@@ -7,6 +7,8 @@ WORKDIR /app
 # Copies everything from your root directory into /app
 COPY . .
  
+ENV TZ=Europe/Berlin
+
 # Installs Go dependencies
 RUN go mod download
 
@@ -15,6 +17,7 @@ RUN apt install -y libpcap-dev
  
 # Builds your app with optional configuration
 RUN go build -o godocker ./cmd/main.go
+
  
 # Tells Docker which network port your container listens on
 # EXPOSE 8080

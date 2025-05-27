@@ -20,5 +20,3 @@ RUN mkdir -p /app/packets
 
 # Build the application
 RUN go build -o attack main.go
-
-CMD ["./attack"]

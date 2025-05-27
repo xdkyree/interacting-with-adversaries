@@ -169,8 +169,9 @@ func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 			body String,
 			remote_addr String,
 			user_agent String,
+			timestamp DateTime DEFAULT now(),
 		) ENGINE = MergeTree()
-		ORDER BY (remote_addr)
+		ORDER BY (timestamp, remote_addr)
 	`
 	return conn.Exec(ctx, query)
 }
@@ -179,12 +180,12 @@ func EnsureUploadsTableExists(conn driver.Conn) error {
 	ctx := context.Background()
 	query := `
 		CREATE TABLE IF NOT EXISTS http_uploads (
-			timestamp DateTime DEFAULT now(),
 			filename String,
 			content_base64 String,
 			content_type String,
 			remote_addr String,
-			user_agent String
+			user_agent String,
+			timestamp DateTime DEFAULT now()
 		) ENGINE = MergeTree()
 		ORDER BY (timestamp, remote_addr)
 	`
@@ -215,6 +216,7 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 	for {
 		select {
 		case request := <-responsequeue:
+			log.Println("%d", httpPackets)
 			if httpPackets >= 5 {
 				flush = true
 			}
@@ -232,13 +234,14 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 				httpPackets = 0
 				flush = false
 			} else {
-				log.Printf("Received HTTP request: %s %s %s %s %s %s\n ",
-					request.Method,
-					request.URL,
-					request.Headers,
-					request.Body,
-					request.RemoteAddr,
-					request.UserAgent)
+				// log.Printf("Received HTTP request: %s %s %s %s %s %s %s\n ",
+				// 	request.Method,
+				// 	request.URL,
+				// 	request.Headers,
+				// 	request.Body,
+				// 	request.RemoteAddr,
+				// 	request.UserAgent,
+				// 	request.TimeStamp)
 
 				err = batch.Append(
 					request.Method,
@@ -247,6 +250,7 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 					request.Body,
 					request.RemoteAddr,
 					request.UserAgent,
+					request.TimeStamp,
 				)
 				if err != nil {
 					log.Printf("ERROR in batching HTTP request: %v", err)

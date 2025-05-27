@@ -48,6 +48,7 @@ type HTTPRequest struct {
 	Body       string
 	RemoteAddr string
 	UserAgent  string
+	TimeStamp  time.Time
 }
 
 type UploadRequest struct {
