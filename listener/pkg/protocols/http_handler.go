@@ -36,6 +36,7 @@ func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []by
 	}
 
 	payload := string(tcp.Payload)
+	log.Println(payload)
 
 	// Parse HTTP request line
 	reader := bytes.NewBuffer(tcp.Payload)
