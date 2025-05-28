@@ -106,7 +106,7 @@ services:
       - ./listener:/app/src
     command: >
       bash -c '
-        if [ "$LISTENER_DEBUG" = "false" ]; then
+        if [ "$DEBUG_LISTENER" = "false" ]; then
           echo "Starting listener normally...";
           exec ./godocker --interface eth0 --subnet 192.168.97.0/24 --ssh-spoof
         else
@@ -147,14 +147,18 @@ services:
       DATABASE: views
       DATABASE_USER: hackinglab
       DATABASE_PASSWORD: password
-      ENABLE_ATTACKER: ${ENABLE_ATTACKER}
     entrypoint: >
       bash -c '
-        if [ "$ENABLE_ATTACKER" != "false" ]; then
+        if [ "$ENABLE_ADVERSARY" != "false" ]; then
           echo "Starting adversary...";
+          if [ "$DEBUG_ADVERSARY" = "true"]; then
+            echo "Adversary in debug mode, keeping container open without running ";
+            echo "Exec into container with: docker exec -it adversary bash";
+            tail -f /dev/null
+          fi
           exec ./attack  # Replace with your actual script/binary
         fi
-        echo "Adversary disabled via ENABLE_ATTACKER=false";
+        echo "Adversary disabled via ENABLE_ADVERSARY=false";
         echo "Adversary container is exiting";
         exit 0;
       '
