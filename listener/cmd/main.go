@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
+	"time"
 
 	"synackspoofer/pkg/database" // New import
 	"synackspoofer/pkg/models"   // New import
@@ -41,6 +43,18 @@ func main() {
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
 
+		// Read SSH session timeout from environment variable
+		sessionTimeoutStr := os.Getenv("SSH_SESSION_TIMEOUT")
+		var sessionTimeout time.Duration = 30 * time.Minute // default 30 minutes
+		if sessionTimeoutStr != "" {
+			if timeoutSeconds, err := strconv.Atoi(sessionTimeoutStr); err == nil {
+				sessionTimeout = time.Duration(timeoutSeconds) * time.Second
+			} else {
+				log.Printf("Invalid SSH_SESSION_TIMEOUT value, using default: %v", sessionTimeout)
+			}
+		}
+		log.Printf("SSH session timeout set to: %v", sessionTimeout)
+
 		// Set up database connection first
 		connection, err := database.Connect()
 		if err != nil {
@@ -50,9 +64,9 @@ func main() {
 		go database.SaveTCPPackets(connection, tcpQueue)
 		fmt.Println("Database connection set up!")
 
-		// Initialize the SSH packet handler
+		// Initialize the SSH packet handler with timeout
 		log.Println("Initializing SSH packet handler")
-		sshHandler := protocols.NewSSHHandler(tcpQueue)
+		sshHandler := protocols.NewSSHHandlerWithTimeout(tcpQueue, sessionTimeout)
 		if sshHandler == nil {
 			log.Println("Failed to initialize SSH handler. Continuing without it.")
 		} else {

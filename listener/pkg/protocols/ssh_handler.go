@@ -2,9 +2,9 @@ package protocols
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"crypto/ed25519"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -13,6 +13,7 @@ import (
 	"synackspoofer/pkg/utils"
 	"sync"
 	"time"
+
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/ssh"
 
@@ -22,68 +23,143 @@ import (
 
 // Hardcoded Ed25519 key pair for testing
 var (
-    // Private key (seed) for Ed25519
-    ed25519PrivateKeySeed = []byte{
-        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
-        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
-        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
-        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
-    }
+	// Private key (seed) for Ed25519
+	ed25519PrivateKeySeed = []byte{
+		0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+		0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+		0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+		0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
+	}
 )
 
-// SSHHandler implements ProtocolHandler for SSH packets
+// SSHSession represents an individual SSH session
+type SSHSession struct {
+	sessionID           string
+	lastActivity        time.Time
+	lastCommand         string
+	lastCommandRecorded bool
+	streamBuffer        []byte
+	// Handshake data for computing exchange hash
+	vC                []byte // Client identification string
+	vS                []byte // Server identification string
+	iC                []byte // Client KEXINIT payload
+	iS                []byte // Server KEXINIT payload
+	curve25519Private [32]byte
+	curve25519Public  [32]byte
+}
+
+// SSHHandler implements ProtocolHandler for SSH packets with session management
 type SSHHandler struct {
-    dbQueue             chan models.TcpPacket
-    lastCommand         string
-    lastCommandRecorded bool
-    lastCommandMutex    sync.Mutex
-    streamBuffers       map[string][]byte
-    streamMutex         sync.Mutex
-    curve25519Private   [32]byte
-    curve25519Public    [32]byte
-    ed25519Signer       ssh.Signer
-    // Handshake data for computing exchange hash
-    vC                  []byte // Client identification string
-    vS                  []byte // Server identification string
-    iC                  []byte // Client KEXINIT payload
-    iS                  []byte // Server KEXINIT payload
-    handshakeMutex      sync.Mutex
+	dbQueue        chan models.TcpPacket
+	sessions       map[string]*SSHSession
+	sessionsMutex  sync.RWMutex
+	sessionTimeout time.Duration
+	ed25519Signer  ssh.Signer
+	cleanupTicker  *time.Ticker
+	stopCleanup    chan bool
 }
 
 // NewSSHHandler creates a new SSH handler for packet-level processing
 func NewSSHHandler(dbQueue chan models.TcpPacket) *SSHHandler {
-    h := &SSHHandler{
-        dbQueue:       dbQueue,
-        streamBuffers: make(map[string][]byte),
-        vS:            []byte("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1"), // Without \r\n
-    }
-    // Generate Curve25519 key pair for this session
-    privateKey := make([]byte, 32)
-    if _, err := crand.Read(privateKey); err != nil {
-        log.Printf("Failed to generate Curve25519 private key: %v", err)
-        return h
-    }
-    copy(h.curve25519Private[:], privateKey)
-    if pubKey, err := curve25519.X25519(privateKey, curve25519.Basepoint); err != nil {
-        log.Printf("Failed to generate Curve25519 public key: %v", err)
-        return h
-    } else {
-        copy(h.curve25519Public[:], pubKey)
-    }
+	return NewSSHHandlerWithTimeout(dbQueue, 30*time.Minute)
+}
 
-    // Initialize Ed25519 signer from the hardcoded private key seed
-    _, priv, err := ed25519.GenerateKey(bytes.NewReader(ed25519PrivateKeySeed))
-    if err != nil {
-        log.Printf("Failed to generate Ed25519 key pair: %v", err)
-        return h
-    }
-    h.ed25519Signer, err = ssh.NewSignerFromKey(priv)
-    if err != nil {
-        log.Printf("Failed to create Ed25519 SSH signer: %v", err)
-        return h
-    }
+// NewSSHHandlerWithTimeout creates a new SSH handler with configurable session timeout
+func NewSSHHandlerWithTimeout(dbQueue chan models.TcpPacket, timeout time.Duration) *SSHHandler {
+	// Adjust cleanup ticker frequency based on timeout duration
+	cleanupInterval := timeout / 2
+	if cleanupInterval > 5*time.Minute {
+		cleanupInterval = 5 * time.Minute
+	}
+	if cleanupInterval < 1*time.Second {
+		cleanupInterval = 1 * time.Second
+	}
 
-    return h
+	h := &SSHHandler{
+		dbQueue:        dbQueue,
+		sessions:       make(map[string]*SSHSession),
+		sessionTimeout: timeout,
+		cleanupTicker:  time.NewTicker(cleanupInterval),
+		stopCleanup:    make(chan bool),
+	}
+
+	// Initialize Ed25519 signer from the hardcoded private key seed
+	_, priv, err := ed25519.GenerateKey(bytes.NewReader(ed25519PrivateKeySeed))
+	if err != nil {
+		log.Printf("Failed to generate Ed25519 key pair: %v", err)
+		return h
+	}
+	h.ed25519Signer, err = ssh.NewSignerFromKey(priv)
+	if err != nil {
+		log.Printf("Failed to create Ed25519 SSH signer: %v", err)
+		return h
+	}
+
+	// Start cleanup goroutine
+	go h.cleanupExpiredSessions()
+
+	return h
+}
+
+// getSessionID creates a unique identifier for an SSH session
+func (h *SSHHandler) getSessionID(srcIP, dstIP string, srcPort, dstPort uint16) string {
+	return fmt.Sprintf("%s:%d->%s:%d", srcIP, srcPort, dstIP, dstPort)
+}
+
+// getOrCreateSession retrieves or creates a session for the given connection
+func (h *SSHHandler) getOrCreateSession(sessionID string) *SSHSession {
+	h.sessionsMutex.Lock()
+	defer h.sessionsMutex.Unlock()
+
+	session, exists := h.sessions[sessionID]
+	if !exists {
+		session = &SSHSession{
+			sessionID:    sessionID,
+			lastActivity: time.Now(),
+			streamBuffer: make([]byte, 0),
+			vS:           []byte("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1"), // Without \r\n
+		}
+
+		// Generate Curve25519 key pair for this session
+		privateKey := make([]byte, 32)
+		if _, err := crand.Read(privateKey); err != nil {
+			log.Printf("Failed to generate Curve25519 private key for session %s: %v", sessionID, err)
+		} else {
+			copy(session.curve25519Private[:], privateKey)
+			if pubKey, err := curve25519.X25519(privateKey, curve25519.Basepoint); err != nil {
+				log.Printf("Failed to generate Curve25519 public key for session %s: %v", sessionID, err)
+			} else {
+				copy(session.curve25519Public[:], pubKey)
+			}
+		}
+
+		h.sessions[sessionID] = session
+		log.Printf("Created new SSH session: %s", sessionID)
+	} else {
+		session.lastActivity = time.Now()
+	}
+
+	return session
+}
+
+// cleanupExpiredSessions removes sessions that have exceeded the timeout
+func (h *SSHHandler) cleanupExpiredSessions() {
+	for {
+		select {
+		case <-h.cleanupTicker.C:
+			h.sessionsMutex.Lock()
+			now := time.Now()
+			for sessionID, session := range h.sessions {
+				if now.Sub(session.lastActivity) > h.sessionTimeout {
+					delete(h.sessions, sessionID)
+					log.Printf("Removed expired SSH session: %s (inactive for %v)", sessionID, now.Sub(session.lastActivity))
+				}
+			}
+			h.sessionsMutex.Unlock()
+		case <-h.stopCleanup:
+			return
+		}
+	}
 }
 
 // HandlePacket processes SSH packets and crafts responses
@@ -108,6 +184,8 @@ func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		return nil
 	}
 
+	sessionID := h.getSessionID(ip.SrcIP.String(), ip.DstIP.String(), uint16(tcp.SrcPort), uint16(tcp.DstPort))
+
 	// Handle SYN packets (initial connection attempt)
 	if tcp.SYN && !tcp.ACK {
 		response := h.craftSynAckResponse(packet, ip, tcp)
@@ -118,7 +196,8 @@ func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		return nil
 
 	} else if tcp.ACK && len(tcp.Payload) > 0 {
-		h.handleSSHDataFromACK(packet, ip, tcp, packetQueue)
+		session := h.getOrCreateSession(sessionID)
+		h.handleSSHDataFromACK(packet, ip, tcp, packetQueue, session)
 	}
 
 	return nil
@@ -175,80 +254,58 @@ func (h *SSHHandler) craftSynAckResponse(originalPacket gopacket.Packet, origina
 	return buffer.Bytes()
 }
 
-// handleSSHDataFromACK handles ACK packets with SSH payload
-func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
-    payload := tcp.Payload
+// handleSSHDataFromACK handles ACK packets with SSH payload for a specific session
+func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte, session *SSHSession) {
+	payload := tcp.Payload
 
-    if len(payload) > 0 {
-        // Handle SSH version exchange
-        if bytes.HasPrefix(payload, []byte("SSH-")) {
-            // Capture V_C (client identification string), removing trailing \r\n
-            vC := bytes.TrimSuffix(payload, []byte("\r\n"))
-            h.handshakeMutex.Lock()
-            h.vC = make([]byte, len(vC))
-            copy(h.vC, vC)
-            h.handshakeMutex.Unlock()
-            log.Printf("Captured V_C: %s", string(h.vC))
+	if len(payload) > 0 {
+		// Handle SSH version exchange
+		if bytes.HasPrefix(payload, []byte("SSH-")) {
+			// Capture V_C (client identification string), removing trailing \r\n
+			vC := bytes.TrimSuffix(payload, []byte("\r\n"))
+			session.vC = make([]byte, len(vC))
+			copy(session.vC, vC)
+			log.Printf("Session %s - Captured V_C: %s", session.sessionID, string(session.vC))
 
-            versionResponse := h.craftSSHVersionResponse(packet, ip, tcp)
-            if versionResponse != nil {
-                packetQueue <- versionResponse
-            }
-            return
-        }
+			versionResponse := h.craftSSHVersionResponse(packet, ip, tcp)
+			if versionResponse != nil {
+				packetQueue <- versionResponse
+			}
+			return
+		}
 
-        // Handle SSH binary protocol messages with stream reassembly
-        if len(payload) >= 4 {
-            streamKey := fmt.Sprintf("%s:%d->%s:%d", ip.SrcIP.String(), tcp.SrcPort, ip.DstIP.String(), tcp.DstPort)
+		// Handle SSH binary protocol messages with stream reassembly
+		if len(payload) >= 4 {
+			// Append new data to session's stream buffer
+			session.streamBuffer = append(session.streamBuffer, payload...)
 
-            h.streamMutex.Lock()
+			// Parse complete SSH packets from the buffer
+			for len(session.streamBuffer) >= 4 {
+				packetLength := binary.BigEndian.Uint32(session.streamBuffer[0:4])
+				expectedTotalLength := int(packetLength) + 4
 
-            // Append new data to stream buffer
-            if existingBuffer, exists := h.streamBuffers[streamKey]; exists {
-                h.streamBuffers[streamKey] = append(existingBuffer, payload...)
-            } else {
-                h.streamBuffers[streamKey] = make([]byte, len(payload))
-                copy(h.streamBuffers[streamKey], payload)
-            }
+				if len(session.streamBuffer) >= expectedTotalLength {
+					// We have a complete SSH packet
+					completePacket := session.streamBuffer[:expectedTotalLength]
+					sshMessage := completePacket[4:]
 
-            completeBuffer := h.streamBuffers[streamKey]
-            h.streamMutex.Unlock()
+					// Process the complete SSH message
+					h.extractAndRecordSSHCommands(ip, tcp, sshMessage, session)
+					h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue, session)
 
-            // Parse complete SSH packets from the buffer
-            for len(completeBuffer) >= 4 {
-                packetLength := binary.BigEndian.Uint32(completeBuffer[0:4])
-                expectedTotalLength := int(packetLength) + 4
-
-                if len(completeBuffer) >= expectedTotalLength {
-                    // We have a complete SSH packet
-                    completePacket := completeBuffer[:expectedTotalLength]
-                    sshMessage := completePacket[4:]
-
-                    // Process the complete SSH message
-                    h.extractAndRecordSSHCommands(ip, tcp, sshMessage)
-                    h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue)
-
-                    // Remove the processed packet from buffer
-                    completeBuffer = completeBuffer[expectedTotalLength:]
-
-                    h.streamMutex.Lock()
-                    if len(completeBuffer) > 0 {
-                        h.streamBuffers[streamKey] = completeBuffer
-                    } else {
-                        delete(h.streamBuffers, streamKey)
-                    }
-                    h.streamMutex.Unlock()
-                } else {
-                    // Incomplete packet, wait for more data
-                    break
-                }
-            }
-        }
-    }
+					// Remove the processed packet from buffer
+					session.streamBuffer = session.streamBuffer[expectedTotalLength:]
+				} else {
+					// Incomplete packet, wait for more data
+					break
+				}
+			}
+		}
+	}
 }
 
 // extractAndRecordSSHCommands extracts SSH commands from packets and saves them to database
-func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte) {
+func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte, session *SSHSession) {
 	if len(sshPayload) < 1 {
 		return
 	}
@@ -263,8 +320,8 @@ func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TC
 				commandData := string(sshPayload[9 : 9+dataLength])
 
 				if h.isValidCommand(commandData) {
-					h.saveSSHPacketToDatabase(ip, tcp, commandData)
-					log.Printf("[SSH Command] %s -> %s: %s", ip.SrcIP.String(), ip.DstIP.String(), commandData)
+					h.saveSSHPacketToDatabase(ip, tcp, commandData, session)
+					log.Printf("[SSH Command] Session %s: %s -> %s: %s", session.sessionID, ip.SrcIP.String(), ip.DstIP.String(), commandData)
 				}
 			}
 		}
@@ -279,8 +336,8 @@ func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TC
 						commandLength := binary.BigEndian.Uint32(sshPayload[commandStart : commandStart+4])
 						if len(sshPayload) >= int(commandStart+4+commandLength) {
 							command := string(sshPayload[commandStart+4 : commandStart+4+commandLength])
-							h.saveSSHPacketToDatabase(ip, tcp, command)
-							log.Printf("[SSH Exec] %s -> %s: %s", ip.SrcIP.String(), ip.DstIP.String(), command)
+							h.saveSSHPacketToDatabase(ip, tcp, command, session)
+							log.Printf("[SSH Exec] Session %s: %s -> %s: %s", session.sessionID, ip.SrcIP.String(), ip.DstIP.String(), command)
 						}
 					}
 				}
@@ -306,7 +363,7 @@ func (h *SSHHandler) isValidCommand(data string) bool {
 }
 
 // saveSSHPacketToDatabase saves the actual SSH packet with extracted command to database
-func (h *SSHHandler) saveSSHPacketToDatabase(ip *layers.IPv4, tcp *layers.TCP, command string) {
+func (h *SSHHandler) saveSSHPacketToDatabase(ip *layers.IPv4, tcp *layers.TCP, command string, session *SSHSession) {
 	if h.dbQueue != nil {
 		tcppacket := models.TcpPacket{
 			IpPacket: models.IpPacket{
@@ -347,19 +404,33 @@ func (h *SSHHandler) saveSSHPacketToDatabase(ip *layers.IPv4, tcp *layers.TCP, c
 
 		h.dbQueue <- tcppacket
 
-		h.lastCommandMutex.Lock()
-		h.lastCommand = command
-		h.lastCommandRecorded = true
-		h.lastCommandMutex.Unlock()
+		session.lastCommand = command
+		session.lastCommandRecorded = true
 	}
 }
 
-// GetLastRecordedCommand retrieves the last command recorded by the handler
+// GetLastRecordedCommand retrieves the last command recorded by the handler for any session
 func (h *SSHHandler) GetLastRecordedCommand() (string, bool) {
-	h.lastCommandMutex.Lock()
-	defer h.lastCommandMutex.Unlock()
+	h.sessionsMutex.RLock()
+	defer h.sessionsMutex.RUnlock()
 
-	return h.lastCommand, h.lastCommandRecorded
+	for _, session := range h.sessions {
+		if session.lastCommandRecorded {
+			return session.lastCommand, true
+		}
+	}
+	return "", false
+}
+
+// GetLastRecordedCommandForSession retrieves the last command for a specific session
+func (h *SSHHandler) GetLastRecordedCommandForSession(sessionID string) (string, bool) {
+	h.sessionsMutex.RLock()
+	defer h.sessionsMutex.RUnlock()
+
+	if session, exists := h.sessions[sessionID]; exists {
+		return session.lastCommand, session.lastCommandRecorded
+	}
+	return "", false
 }
 
 // craftSSHVersionResponse creates SSH version response with proper MAC addresses
@@ -415,158 +486,154 @@ func (h *SSHHandler) craftSSHVersionResponse(originalPacket gopacket.Packet, ori
 	return buffer.Bytes()
 }
 
-func (h *SSHHandler) craftKexInitResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
-    // SSH_MSG_KEXINIT (20)
-    kexInit := []byte{
-        0x14, // Message type
+func (h *SSHHandler) craftKexInitResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, session *SSHSession) []byte {
+	// SSH_MSG_KEXINIT (20)
+	kexInit := []byte{
+		0x14, // Message type
 
-        // 16-byte random cookie
-        0x01, 0x02, 0x03, 0x04,
-        0x05, 0x06, 0x07, 0x08,
-        0x09, 0x0A, 0x0B, 0x0C,
-        0x0D, 0x0E, 0x0F, 0x10,
+		// 16-byte random cookie
+		0x01, 0x02, 0x03, 0x04,
+		0x05, 0x06, 0x07, 0x08,
+		0x09, 0x0A, 0x0B, 0x0C,
+		0x0D, 0x0E, 0x0F, 0x10,
 
-        // KEX algorithms: "curve25519-sha256@libssh.org" (28 bytes)
-        0x00, 0x00, 0x00, 0x1C,
-        'c', 'u', 'r', 'v', 'e', '2', '5', '5', '1', '9', '-', 's', 'h', 'a', '2', '5', '6',
-        '@', 'l', 'i', 'b', 's', 's', 'h', '.', 'o', 'r', 'g',
+		// KEX algorithms: "curve25519-sha256@libssh.org" (28 bytes)
+		0x00, 0x00, 0x00, 0x1C,
+		'c', 'u', 'r', 'v', 'e', '2', '5', '5', '1', '9', '-', 's', 'h', 'a', '2', '5', '6',
+		'@', 'l', 'i', 'b', 's', 's', 'h', '.', 'o', 'r', 'g',
 
-        // Host key algorithms: "ssh-ed25519" (11 bytes)
-        0x00, 0x00, 0x00, 0x0B,
-        's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9',
+		// Host key algorithms: "ssh-ed25519" (11 bytes)
+		0x00, 0x00, 0x00, 0x0B,
+		's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9',
 
-        // Encryption client-to-server: "aes128-ctr" (10 bytes)
-        0x00, 0x00, 0x00, 0x0A,
-        'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
+		// Encryption client-to-server: "aes128-ctr" (10 bytes)
+		0x00, 0x00, 0x00, 0x0A,
+		'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
 
-        // Encryption server-to-client: "aes128-ctr" (10 bytes)
-        0x00, 0x00, 0x00, 0x0A,
-        'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
+		// Encryption server-to-client: "aes128-ctr" (10 bytes)
+		0x00, 0x00, 0x00, 0x0A,
+		'a', 'e', 's', '1', '2', '8', '-', 'c', 't', 'r',
 
-        // MAC client-to-server: "hmac-sha2-256" (13 bytes)
-        0x00, 0x00, 0x00, 0x0D,
-        'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '2', '-', '2', '5', '6',
+		// MAC client-to-server: "hmac-sha2-256" (13 bytes)
+		0x00, 0x00, 0x00, 0x0D,
+		'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '2', '-', '2', '5', '6',
 
-        // MAC server-to-client: "hmac-sha2-256" (13 bytes)
-        0x00, 0x00, 0x00, 0x0D,
-        'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '2', '-', '2', '5', '6',
+		// MAC server-to-client: "hmac-sha2-256" (13 bytes)
+		0x00, 0x00, 0x00, 0x0D,
+		'h', 'm', 'a', 'c', '-', 's', 'h', 'a', '2', '-', '2', '5', '6',
 
-        // Compression client-to-server: "none" (4 bytes)
-        0x00, 0x00, 0x00, 0x04,
-        'n', 'o', 'n', 'e',
+		// Compression client-to-server: "none" (4 bytes)
+		0x00, 0x00, 0x00, 0x04,
+		'n', 'o', 'n', 'e',
 
-        // Compression server-to-client: "none" (4 bytes)
-        0x00, 0x00, 0x00, 0x04,
-        'n', 'o', 'n', 'e',
+		// Compression server-to-client: "none" (4 bytes)
+		0x00, 0x00, 0x00, 0x04,
+		'n', 'o', 'n', 'e',
 
-        // Languages client-to-server: (empty)
-        0x00, 0x00, 0x00, 0x00,
+		// Languages client-to-server: (empty)
+		0x00, 0x00, 0x00, 0x00,
 
-        // Languages server-to-client: (empty)
-        0x00, 0x00, 0x00, 0x00,
+		// Languages server-to-client: (empty)
+		0x00, 0x00, 0x00, 0x00,
 
-        // First KEX packet follows: false (0)
-        0x00,
+		// First KEX packet follows: false (0)
+		0x00,
 
-        // Reserved: 4 bytes
-        0x00, 0x00, 0x00, 0x00,
-    }
+		// Reserved: 4 bytes
+		0x00, 0x00, 0x00, 0x00,
+	}
 
-    // Capture I_S (server KEXINIT payload)
-    h.handshakeMutex.Lock()
-    h.iS = make([]byte, len(kexInit))
-    copy(h.iS, kexInit)
-    h.handshakeMutex.Unlock()
-    log.Printf("Captured I_S: %x", h.iS)
+	// Capture I_S (server KEXINIT payload)
+	session.iS = make([]byte, len(kexInit))
+	copy(session.iS, kexInit)
+	log.Printf("Session %s - Captured I_S: %x", session.sessionID, session.iS)
 
-    // Recalculate payload length
-    payloadLength := len(kexInit) // 1 + 16 + (4+28) + (4+11) + (4+10) + (4+10) + (4+13) + (4+13) + (4+4) + (4+4) + 4 + 4 + 1 + 4 = 132 bytes
+	// Recalculate payload length
+	payloadLength := len(kexInit) // 1 + 16 + (4+28) + (4+11) + (4+10) + (4+10) + (4+13) + (4+13) + (4+4) + (4+4) + 4 + 4 + 1 + 4 = 132 bytes
 
-    // SSH Binary Packet Wrapping
-    blockSize := 8
-    totalLength := 4 + 1 + payloadLength // packet_length field + padding_length + payload = 4 + 1 + 132 = 137
-    paddingLength := blockSize - (totalLength % blockSize)
-    if paddingLength < 4 {
-        paddingLength += blockSize
-    }
+	// SSH Binary Packet Wrapping
+	blockSize := 8
+	totalLength := 4 + 1 + payloadLength // packet_length field + padding_length + payload = 4 + 1 + 132 = 137
+	paddingLength := blockSize - (totalLength % blockSize)
+	if paddingLength < 4 {
+		paddingLength += blockSize
+	}
 
-    contentLength := 1 + payloadLength + paddingLength // 1 + 132 + 7 = 140
-    totalLength = 4 + contentLength // 4 + 140 = 144
+	contentLength := 1 + payloadLength + paddingLength // 1 + 132 + 7 = 140
+	totalLength = 4 + contentLength                    // 4 + 140 = 144
 
-    packet := make([]byte, totalLength)
+	packet := make([]byte, totalLength)
 
-    // 4-byte packet_length (excluding itself)
-    binary.BigEndian.PutUint32(packet[0:4], uint32(contentLength))
+	// 4-byte packet_length (excluding itself)
+	binary.BigEndian.PutUint32(packet[0:4], uint32(contentLength))
 
-    // 1-byte padding_length
-    packet[4] = byte(paddingLength)
+	// 1-byte padding_length
+	packet[4] = byte(paddingLength)
 
-    // payload
-    copy(packet[5:], kexInit)
+	// payload
+	copy(packet[5:], kexInit)
 
-    // padding (zero for simplicity)
-    paddingStart := 5 + payloadLength
-    for i := 0; i < paddingLength; i++ {
-        packet[paddingStart+i] = 0x00
-    }
+	// padding (zero for simplicity)
+	paddingStart := 5 + payloadLength
+	for i := 0; i < paddingLength; i++ {
+		packet[paddingStart+i] = 0x00
+	}
 
-    return h.craftTCPResponse(originalPacket, originalIP, originalTCP, packet)
+	return h.craftTCPResponse(originalPacket, originalIP, originalTCP, packet)
 }
 
 // parseSSHMessage parses SSH binary messages and responds appropriately
-func (h *SSHHandler) parseSSHMessage(packet gopacket.Packet, payload []byte, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
-    if len(payload) < 2 {
-        return
-    }
+func (h *SSHHandler) parseSSHMessage(packet gopacket.Packet, payload []byte, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte, session *SSHSession) {
+	if len(payload) < 2 {
+		return
+	}
 
-    paddingLength := payload[0]
-    messageType := payload[1]
+	paddingLength := payload[0]
+	messageType := payload[1]
 
-    expectedContentLength := len(payload) - int(paddingLength)
-    if expectedContentLength < 1 {
-        return
-    }
+	expectedContentLength := len(payload) - int(paddingLength)
+	if expectedContentLength < 1 {
+		return
+	}
 
-    switch messageType {
-    case 20: // SSH_MSG_KEXINIT
-        // Capture I_C (client KEXINIT payload)
-        h.handshakeMutex.Lock()
-        h.iC = make([]byte, len(payload)-int(paddingLength)-1) // Exclude padding_length and padding
-        copy(h.iC, payload[1:len(payload)-int(paddingLength)])
-        h.handshakeMutex.Unlock()
-        log.Printf("Captured I_C: %x", h.iC)
+	switch messageType {
+	case 20: // SSH_MSG_KEXINIT
+		// Capture I_C (client KEXINIT payload)
+		session.iC = make([]byte, len(payload)-int(paddingLength)-1) // Exclude padding_length and padding
+		copy(session.iC, payload[1:len(payload)-int(paddingLength)])
+		log.Printf("Session %s - Captured I_C: %x", session.sessionID, session.iC)
 
-        response := h.craftKexInitResponse(packet, ip, tcp)
-        if response != nil {
-            packetQueue <- response
-        }
+		response := h.craftKexInitResponse(packet, ip, tcp, session)
+		if response != nil {
+			packetQueue <- response
+		}
 
-    case 30: // SSH2_MSG_KEX_ECDH_INIT
-        // Extract client's ephemeral public key (Q_C)
-        if len(payload) < 6 {
-            return
-        }
-        clientPublicKeyLength := binary.BigEndian.Uint32(payload[2:6])
-        if len(payload) < int(6+clientPublicKeyLength) {
-            return
-        }
-        clientPublicKey := payload[6 : 6+clientPublicKeyLength]
-        if len(clientPublicKey) != 32 { // Curve25519 public key must be 32 bytes
-            return
-        }
+	case 30: // SSH2_MSG_KEX_ECDH_INIT
+		// Extract client's ephemeral public key (Q_C)
+		if len(payload) < 6 {
+			return
+		}
+		clientPublicKeyLength := binary.BigEndian.Uint32(payload[2:6])
+		if len(payload) < int(6+clientPublicKeyLength) {
+			return
+		}
+		clientPublicKey := payload[6 : 6+clientPublicKeyLength]
+		if len(clientPublicKey) != 32 { // Curve25519 public key must be 32 bytes
+			return
+		}
 
-        response := h.craftKexECDHReply(packet, ip, tcp, clientPublicKey)
-        if response != nil {
-            packetQueue <- response
-        }
+		response := h.craftKexECDHReply(packet, ip, tcp, clientPublicKey, session)
+		if response != nil {
+			packetQueue <- response
+		}
 
-    default:
-        // For now, just acknowledge other message types
-        response := h.craftGenericSSHResponse(packet, ip, tcp)
-        if response != nil {
-            packetQueue <- response
-        }
-    }
+	default:
+		// For now, just acknowledge other message types
+		response := h.craftGenericSSHResponse(packet, ip, tcp)
+		if response != nil {
+			packetQueue <- response
+		}
+	}
 }
 
 // craftGenericSSHResponse creates generic SSH responses
@@ -640,139 +707,144 @@ func (h *SSHHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP
 	return buffer.Bytes()
 }
 
-func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, clientPublicKey []byte) []byte {
-    // Log clientPublicKey
-    log.Printf("Received client public key (Q_C): %x (length: %d)", clientPublicKey, len(clientPublicKey))
+func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, clientPublicKey []byte, session *SSHSession) []byte {
+	// Log clientPublicKey
+	log.Printf("Session %s - Received client public key (Q_C): %x (length: %d)", session.sessionID, clientPublicKey, len(clientPublicKey))
 
-    // Host key (K_S): Use the public key from the signer
-    // Format: string [ "ssh-ed25519" (string) + public key (string) ]
-    hostPublicKey := h.ed25519Signer.PublicKey()
-    hostKeyBytes := hostPublicKey.Marshal()
-    hostKey := make([]byte, 4+len(hostKeyBytes))
-    binary.BigEndian.PutUint32(hostKey[0:4], uint32(len(hostKeyBytes)))
-    copy(hostKey[4:], hostKeyBytes)
-    log.Printf("Serialized host key (K_S): %x (length: %d)", hostKey, len(hostKey))
+	// Host key (K_S): Use the public key from the signer
+	// Format: string [ "ssh-ed25519" (string) + public key (string) ]
+	hostPublicKey := h.ed25519Signer.PublicKey()
+	hostKeyBytes := hostPublicKey.Marshal()
+	hostKey := make([]byte, 4+len(hostKeyBytes))
+	binary.BigEndian.PutUint32(hostKey[0:4], uint32(len(hostKeyBytes)))
+	copy(hostKey[4:], hostKeyBytes)
+	log.Printf("Serialized host key (K_S): %x (length: %d)", hostKey, len(hostKey))
 
-    // Server's ephemeral public key (Q_S, Curve25519)
-    // Format: string [ 32-byte key ]
-    serverPublicKey := make([]byte, 4+32)
-    binary.BigEndian.PutUint32(serverPublicKey[0:4], 32)
-    copy(serverPublicKey[4:], h.curve25519Public[:])
-    log.Printf("Serialized server public key (Q_S): %x (length: %d)", serverPublicKey, len(serverPublicKey))
+	// Server's ephemeral public key (Q_S, Curve25519) - use session-specific key
+	serverPublicKey := make([]byte, 4+32)
+	binary.BigEndian.PutUint32(serverPublicKey[0:4], 32)
+	copy(serverPublicKey[4:], session.curve25519Public[:])
+	log.Printf("Session %s - Serialized server public key (Q_S): %x (length: %d)", session.sessionID, serverPublicKey, len(serverPublicKey))
 
-    // Compute the shared secret K
-    sharedSecret, err := curve25519.X25519(h.curve25519Private[:], clientPublicKey)
-    if err != nil {
-        log.Printf("Failed to compute shared secret K: %v", err)
-        return nil
-    }
-    log.Printf("Computed shared secret (K): %x (length: %d)", sharedSecret, len(sharedSecret))
+	// Compute the shared secret K using session-specific private key
+	sharedSecret, err := curve25519.X25519(session.curve25519Private[:], clientPublicKey)
+	if err != nil {
+		log.Printf("Session %s - Failed to compute shared secret K: %v", session.sessionID, err)
+		return nil
+	}
+	log.Printf("Session %s - Computed shared secret (K): %x (length: %d)", session.sessionID, sharedSecret, len(sharedSecret))
 
-    // Compute the exchange hash H = SHA256(V_C || V_S || I_C || I_S || K_S || Q_C || Q_S || K)
-    h.handshakeMutex.Lock()
-    vC := h.vC
-    vS := h.vS
-    iC := h.iC
-    iS := h.iS
-    h.handshakeMutex.Unlock()
+	// Compute the exchange hash H using session-specific handshake data
+	vC := session.vC
+	vS := session.vS
+	iC := session.iC
+	iS := session.iS
 
-    if len(vC) == 0 || len(vS) == 0 || len(iC) == 0 || len(iS) == 0 {
-        log.Printf("Missing handshake data: V_C=%v, V_S=%v, I_C=%v, I_S=%v", vC, vS, iC, iS)
-        return nil
-    }
+	if len(vC) == 0 || len(vS) == 0 || len(iC) == 0 || len(iS) == 0 {
+		log.Printf("Session %s - Missing handshake data: V_C=%v, V_S=%v, I_C=%v, I_S=%v", session.sessionID, vC, vS, iC, iS)
+		return nil
+	}
 
-    hash := sha256.New()
-    // V_C (string)
-    binary.Write(hash, binary.BigEndian, uint32(len(vC)))
-    hash.Write(vC)
-    // V_S (string)
-    binary.Write(hash, binary.BigEndian, uint32(len(vS)))
-    hash.Write(vS)
-    // I_C (string)
-    binary.Write(hash, binary.BigEndian, uint32(len(iC)))
-    hash.Write(iC)
-    // I_S (string)
-    binary.Write(hash, binary.BigEndian, uint32(len(iS)))
-    hash.Write(iS)
-    // K_S (string, already serialized)
-    hash.Write(hostKey)
-    // Q_C (string)
-    binary.Write(hash, binary.BigEndian, uint32(len(clientPublicKey)))
-    hash.Write(clientPublicKey)
-    // Q_S (string, already serialized)
-    hash.Write(serverPublicKey)
-    // K (mpint)
-    kBytes := sharedSecret
-    if kBytes[0]&0x80 != 0 {
-        // If the first bit is 1, prepend a 0x00 byte to indicate a positive number
-        kBytes = append([]byte{0x00}, kBytes...)
-    }
-    binary.Write(hash, binary.BigEndian, uint32(len(kBytes)))
-    hash.Write(kBytes)
+	hash := sha256.New()
+	// V_C (string)
+	binary.Write(hash, binary.BigEndian, uint32(len(vC)))
+	hash.Write(vC)
+	// V_S (string)
+	binary.Write(hash, binary.BigEndian, uint32(len(vS)))
+	hash.Write(vS)
+	// I_C (string)
+	binary.Write(hash, binary.BigEndian, uint32(len(iC)))
+	hash.Write(iC)
+	// I_S (string)
+	binary.Write(hash, binary.BigEndian, uint32(len(iS)))
+	hash.Write(iS)
+	// K_S (string, already serialized)
+	hash.Write(hostKey)
+	// Q_C (string)
+	binary.Write(hash, binary.BigEndian, uint32(len(clientPublicKey)))
+	hash.Write(clientPublicKey)
+	// Q_S (string, already serialized)
+	hash.Write(serverPublicKey)
+	// K (mpint)
+	kBytes := sharedSecret
+	if kBytes[0]&0x80 != 0 {
+		// If the first bit is 1, prepend a 0x00 byte to indicate a positive number
+		kBytes = append([]byte{0x00}, kBytes...)
+	}
+	binary.Write(hash, binary.BigEndian, uint32(len(kBytes)))
+	hash.Write(kBytes)
 
-    exchangeHash := hash.Sum(nil)
-    log.Printf("Computed exchange hash (H): %x (length: %d)", exchangeHash, len(exchangeHash))
+	exchangeHash := hash.Sum(nil)
+	log.Printf("Computed exchange hash (H): %x (length: %d)", exchangeHash, len(exchangeHash))
 
-    // Sign the exchange hash with the precomputed Ed25519 signer
-    signature, err := h.ed25519Signer.Sign(crand.Reader, exchangeHash)
-    if err != nil {
-        log.Printf("Failed to sign exchange hash: %v", err)
-        return nil
-    }
-    log.Printf("Signature blob: %x (length: %d)", signature.Blob, len(signature.Blob))
+	// Sign the exchange hash with the precomputed Ed25519 signer
+	signature, err := h.ed25519Signer.Sign(crand.Reader, exchangeHash)
+	if err != nil {
+		log.Printf("Failed to sign exchange hash: %v", err)
+		return nil
+	}
+	log.Printf("Signature blob: %x (length: %d)", signature.Blob, len(signature.Blob))
 
-    // Serialize the signature for SSH2_MSG_KEX_ECDH_REPLY
-    // Format: string [ string algorithm_name + string signature_blob ]
-    algorithmName := "ssh-ed25519"
-    rawSignature := signature.Blob[len(signature.Blob)-64:] // Ed25519 signature is 64 bytes
+	// Serialize the signature for SSH2_MSG_KEX_ECDH_REPLY
+	// Format: string [ string algorithm_name + string signature_blob ]
+	algorithmName := "ssh-ed25519"
+	rawSignature := signature.Blob[len(signature.Blob)-64:] // Ed25519 signature is 64 bytes
 
-    sigField := make([]byte, 0)
-    algBytes := []byte(algorithmName)
-    algLength := make([]byte, 4)
-    binary.BigEndian.PutUint32(algLength, uint32(len(algBytes)))
-    sigField = append(sigField, algLength...)
-    sigField = append(sigField, algBytes...)
+	sigField := make([]byte, 0)
+	algBytes := []byte(algorithmName)
+	algLength := make([]byte, 4)
+	binary.BigEndian.PutUint32(algLength, uint32(len(algBytes)))
+	sigField = append(sigField, algLength...)
+	sigField = append(sigField, algBytes...)
 
-    rawSigLength := make([]byte, 4)
-    binary.BigEndian.PutUint32(rawSigLength, 64)
-    sigField = append(sigField, rawSigLength...)
-    sigField = append(sigField, rawSignature...)
+	rawSigLength := make([]byte, 4)
+	binary.BigEndian.PutUint32(rawSigLength, 64)
+	sigField = append(sigField, rawSigLength...)
+	sigField = append(sigField, rawSignature...)
 
-    sig := make([]byte, 4+len(sigField))
-    binary.BigEndian.PutUint32(sig[0:4], uint32(len(sigField)))
-    copy(sig[4:], sigField)
-    log.Printf("Serialized signature: %x (length: %d)", sig, len(sig))
+	sig := make([]byte, 4+len(sigField))
+	binary.BigEndian.PutUint32(sig[0:4], uint32(len(sigField)))
+	copy(sig[4:], sigField)
+	log.Printf("Serialized signature: %x (length: %d)", sig, len(sig))
 
-    // Construct the payload for SSH2_MSG_KEX_ECDH_REPLY (type 31)
-    payload := []byte{0x1F}
-    payload = append(payload, hostKey...)
-    payload = append(payload, serverPublicKey...)
-    payload = append(payload, sig...)
-    log.Printf("Constructed payload: %x (length: %d)", payload, len(payload))
+	// Construct the payload for SSH2_MSG_KEX_ECDH_REPLY (type 31)
+	payload := []byte{0x1F}
+	payload = append(payload, hostKey...)
+	payload = append(payload, serverPublicKey...)
+	payload = append(payload, sig...)
+	log.Printf("Constructed payload: %x (length: %d)", payload, len(payload))
 
-    // SSH Binary Packet Wrapping (RFC 4253, Section 6)
-    blockSize := 8
-    totalLength := 4 + 1 + len(payload)
-    paddingLength := blockSize - (totalLength % blockSize)
-    if paddingLength < 4 {
-        paddingLength += blockSize
-    }
+	// SSH Binary Packet Wrapping (RFC 4253, Section 6)
+	blockSize := 8
+	totalLength := 4 + 1 + len(payload)
+	paddingLength := blockSize - (totalLength % blockSize)
+	if paddingLength < 4 {
+		paddingLength += blockSize
+	}
 
-    contentLength := 1 + len(payload) + paddingLength
-    totalLength = 4 + contentLength
+	contentLength := 1 + len(payload) + paddingLength
+	totalLength = 4 + contentLength
 
-    packet := make([]byte, totalLength)
+	packet := make([]byte, totalLength)
 
-    binary.BigEndian.PutUint32(packet[0:4], uint32(contentLength))
-    packet[4] = byte(paddingLength)
-    copy(packet[5:], payload)
+	binary.BigEndian.PutUint32(packet[0:4], uint32(contentLength))
+	packet[4] = byte(paddingLength)
+	copy(packet[5:], payload)
 
-    paddingStart := 5 + len(payload)
-    for i := 0; i < paddingLength; i++ {
-        packet[paddingStart+i] = 0x00
-    }
+	paddingStart := 5 + len(payload)
+	for i := 0; i < paddingLength; i++ {
+		packet[paddingStart+i] = 0x00
+	}
 
-    log.Printf("Final packet: %x (length: %d)", packet, len(packet))
+	log.Printf("Session %s - Final packet: %x (length: %d)", session.sessionID, packet, len(packet))
 
-    return h.craftTCPResponse(originalPacket, ip, tcp, packet)
+	return h.craftTCPResponse(originalPacket, ip, tcp, packet)
+}
+
+// Stop cleanup goroutine when handler is no longer needed
+func (h *SSHHandler) Stop() {
+	if h.cleanupTicker != nil {
+		h.cleanupTicker.Stop()
+	}
+	close(h.stopCleanup)
 }
