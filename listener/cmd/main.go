@@ -66,7 +66,7 @@ func main() {
 
 		// Initialize the SSH packet handler with timeout
 		log.Println("Initializing SSH packet handler")
-		sshHandler := protocols.NewSSHHandlerWithTimeout(tcpQueue, sessionTimeout)
+		sshHandler := protocols.NewSSHHandler(tcpQueue, sessionTimeout)
 		if sshHandler == nil {
 			log.Println("Failed to initialize SSH handler. Continuing without it.")
 		} else {

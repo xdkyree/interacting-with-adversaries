@@ -59,13 +59,8 @@ type SSHHandler struct {
 	stopCleanup    chan bool
 }
 
-// NewSSHHandler creates a new SSH handler for packet-level processing
-func NewSSHHandler(dbQueue chan models.TcpPacket) *SSHHandler {
-	return NewSSHHandlerWithTimeout(dbQueue, 30*time.Minute)
-}
-
-// NewSSHHandlerWithTimeout creates a new SSH handler with configurable session timeout
-func NewSSHHandlerWithTimeout(dbQueue chan models.TcpPacket, timeout time.Duration) *SSHHandler {
+// NewSSHHandler creates a new SSH handler with configurable session timeout
+func NewSSHHandler(dbQueue chan models.TcpPacket, timeout time.Duration) *SSHHandler {
 	// Adjust cleanup ticker frequency based on timeout duration
 	cleanupInterval := timeout / 2
 	if cleanupInterval > 5*time.Minute {
