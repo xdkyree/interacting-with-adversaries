@@ -441,9 +441,7 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 		}
 
 		// Set payload if available
-		if len(payload) > 0 {
-			tcpLayer.Payload = payload
-		}
+		Payload := gopacket.Payload(payload)
 		tcpLayer.SetNetworkLayerForChecksum(ipLayer)
 
 		// Serialize layers
@@ -452,8 +450,7 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 			ComputeChecksums: true,
 			FixLengths:       true,
 		}
-
-		err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer)
+		err = gopacket.SerializeLayers(buffer, opts, ethLayer, ipLayer, tcpLayer, Payload)
 		if err != nil {
 			return 0, fmt.Errorf("failed to serialize packet: %v", err)
 		}
@@ -463,6 +460,7 @@ func processCSVAndSendPackets(filename string, handle *pcap.Handle, srcMAC, dstM
 		if err != nil {
 			return 0, fmt.Errorf("failed to send packet: %v", err)
 		}
+		log.Printf("Sent packet %d", packetCount)
 
 		packetCount++
 
