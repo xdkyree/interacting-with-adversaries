@@ -4,13 +4,16 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
+	"time"
 
-	"synackspoofer/pkg/database" // New import
-	"synackspoofer/pkg/models"   // New import
+	"synackspoofer/pkg/database"
+	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/protocols"
 	"synackspoofer/pkg/webserver"
 
 	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
 	"github.com/urfave/cli"
 )
@@ -33,10 +36,6 @@ func main() {
 			Name:  "subnet",
 			Usage: "Addresses to spoof",
 		},
-		cli.BoolFlag{
-			Name:  "ssh-spoof",
-			Usage: "Enable SSH on port 22 (requires root privileges)",
-		},
 	}
 
 	app.Action = func(c *cli.Context) error {
@@ -45,9 +44,19 @@ func main() {
 		synspoofing := true
 		tcpHandler := protocols.NewTCPHandler()
 
-		// Initialize SSH handler if flag is set
-		var sshHandler *protocols.SSHHandler
-	
+		// Read SSH session timeout from environment variable
+		sessionTimeoutStr := os.Getenv("SSH_SESSION_TIMEOUT")
+		var sessionTimeout time.Duration = 30 * time.Minute // default 30 minutes
+		if sessionTimeoutStr != "" {
+			if timeoutSeconds, err := strconv.Atoi(sessionTimeoutStr); err == nil {
+				sessionTimeout = time.Duration(timeoutSeconds) * time.Second
+			} else {
+				log.Printf("Invalid SSH_SESSION_TIMEOUT value, using default: %v", sessionTimeout)
+			}
+		}
+		log.Printf("SSH session timeout set to: %v", sessionTimeout)
+
+		// Set up database connection first
 		connection, err := database.Connect()
 		if err != nil {
 			log.Fatalf("Couldn't establish connection to database: %v", err)
@@ -62,15 +71,13 @@ func main() {
 
 		fmt.Println("Database connection set up!")
 
-		// Now initialize SSH handler with the queue
-		if c.Bool("ssh-spoof") {
-			log.Println("Starting SSH on port 22. Note: This feature requires root privileges.")
-			sshHandler = protocols.NewSSHHandler(tcpQueue)
-			if sshHandler == nil {
-				log.Println("Failed to initialize SSH. Continuing without it.")
-			} else {
-				log.Println("SSH initialized successfully.")
-			}
+		// Initialize the SSH packet handler with timeout
+		log.Println("Initializing SSH packet handler")
+		sshHandler := protocols.NewSSHHandler(tcpQueue, sessionTimeout)
+		if sshHandler == nil {
+			log.Println("Failed to initialize SSH handler. Continuing without it.")
+		} else {
+			log.Println("SSH packet handler initialized successfully.")
 		}
 
 		if serverAddrStr == "" {
@@ -91,7 +98,7 @@ func main() {
 
 		// Create a packet capture filter
 		filter := "inbound and (tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr
-		// filter := "(tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr + " and not src host 192.168.97.3"
+		// filter := "(tcp[tcpflags] & tcp-fin) == 0 and (tcp[tcpflags] & tcp-rst) == 0 and net " + serverAddrStr + " and src host 192.168.97.4 and dst host 192.168.97.3"
 
 		err = handle.SetBPFFilter(filter)
 		if err != nil {
@@ -105,16 +112,29 @@ func main() {
 			// Packet capture loop
 			packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 			for packet := range packetSource.Packets() {
+				log.Printf("Captured packet: %s", packet)
 
 				if synspoofing {
-					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
-						log.Printf("Error handling TCP packet by handler: %v", err)
+					// Determine which handler should process this packet
+					handled := false
+
+					// Check if it's an SSH packet first (port 22)
+					if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+						if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 22 {
+							// This is SSH traffic - let SSH handler handle it exclusively
+							if sshHandler != nil {
+								if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+									log.Printf("Error handling SSH packet: %v", err)
+								}
+								handled = true
+							}
+						}
 					}
 
-					// Also process with SSH handler if initialized successfully
-					if sshHandler != nil {
-						if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
-							log.Printf("Error handling SSH packet: %v", err)
+					// If not handled by SSH handler, use TCP handler
+					if !handled {
+						if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
+							log.Printf("Error handling TCP packet by handler: %v", err)
 						}
 					}
 				}
@@ -130,21 +150,29 @@ func main() {
 }
 
 func sendthread(interfaceName string, packetQueue chan []byte) {
+	log.Printf("Starting send thread on interface: %s", interfaceName)
+
 	// Open the network interface for packet capture
 	handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
 	if err != nil {
-		log.Fatalf("Error opening interface: %v", err)
+		log.Fatalf("Error opening interface for sending: %v", err)
 	}
 	defer handle.Close()
 
+	log.Printf("Send thread ready, waiting for packets...")
+
 	for {
+		log.Printf("Waiting for packet from queue...")
 		packet := <-packetQueue
+		log.Printf("Received packet from queue: %d bytes", len(packet))
 
 		// Send the packet
 		err = handle.WritePacketData(packet)
 		if err != nil {
-			log.Printf("Error sending packet: %v\n", err)
-			log.Printf("Packet: %x\n", packet)
+			log.Printf("Error sending packet: %v", err)
+			log.Printf("Packet: %x", packet)
+		} else {
+			log.Printf("Packet sent successfully: %d bytes", len(packet))
 		}
 	}
 }
