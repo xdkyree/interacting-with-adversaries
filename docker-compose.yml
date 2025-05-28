@@ -79,6 +79,7 @@ services:
   listener:
     build: ./listener
     container_name: listener
+    privileged: true
     ports:
       - "8080:80"  #for mac
     command: [
