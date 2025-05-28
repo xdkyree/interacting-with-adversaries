@@ -32,6 +32,8 @@ var (
 	}
 )
 
+const maxStreamBufferSize = 64 * 1024 // 64KB limit per session
+
 // SSHSession represents an individual SSH session
 type SSHSession struct {
 	sessionID           string
@@ -251,52 +253,63 @@ func (h *SSHHandler) craftSynAckResponse(originalPacket gopacket.Packet, origina
 
 // handleSSHDataFromACK handles ACK packets with SSH payload for a specific session
 func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte, session *SSHSession) {
-	payload := tcp.Payload
+    payload := tcp.Payload
 
-	if len(payload) > 0 {
-		// Handle SSH version exchange
-		if bytes.HasPrefix(payload, []byte("SSH-")) {
-			// Capture V_C (client identification string), removing trailing \r\n
-			vC := bytes.TrimSuffix(payload, []byte("\r\n"))
-			session.vC = make([]byte, len(vC))
-			copy(session.vC, vC)
-			log.Printf("Session %s - Captured V_C: %s", session.sessionID, string(session.vC))
+    if len(payload) > 0 {
+        // Handle SSH version exchange
+        if bytes.HasPrefix(payload, []byte("SSH-")) {
+            vC := bytes.TrimSuffix(payload, []byte("\r\n"))
+            session.vC = make([]byte, len(vC))
+            copy(session.vC, vC)
+            log.Printf("Session %s - Captured V_C: %s", session.sessionID, string(session.vC))
 
-			versionResponse := h.craftSSHVersionResponse(packet, ip, tcp)
-			if versionResponse != nil {
-				packetQueue <- versionResponse
-			}
-			return
-		}
+            versionResponse := h.craftSSHVersionResponse(packet, ip, tcp)
+            if versionResponse != nil {
+                packetQueue <- versionResponse
+            }
+            return
+        }
 
-		// Handle SSH binary protocol messages with stream reassembly
-		if len(payload) >= 4 {
-			// Append new data to session's stream buffer
-			session.streamBuffer = append(session.streamBuffer, payload...)
+        // Handle SSH binary protocol messages with stream reassembly
+        if len(payload) >= 4 {
+            // Check if appending the new payload would exceed the buffer limit
+            if len(session.streamBuffer)+len(payload) > maxStreamBufferSize {
+                // Reset the buffer (discard old data)
+                log.Printf("Session %s - Stream buffer exceeded %d bytes, resetting buffer", session.sessionID, maxStreamBufferSize)
+                session.streamBuffer = make([]byte, 0)
+            }
+            session.streamBuffer = append(session.streamBuffer, payload...)
 
-			// Parse complete SSH packets from the buffer
-			for len(session.streamBuffer) >= 4 {
-				packetLength := binary.BigEndian.Uint32(session.streamBuffer[0:4])
-				expectedTotalLength := int(packetLength) + 4
+            // Parse complete SSH packets from the buffer
+            for len(session.streamBuffer) >= 4 {
+                packetLength := binary.BigEndian.Uint32(session.streamBuffer[0:4])
+                expectedTotalLength := int(packetLength) + 4
 
-				if len(session.streamBuffer) >= expectedTotalLength {
-					// We have a complete SSH packet
-					completePacket := session.streamBuffer[:expectedTotalLength]
-					sshMessage := completePacket[4:]
+                // Add a sanity check for packetLength to prevent excessive allocation
+                if packetLength > uint32(maxStreamBufferSize) {
+                    log.Printf("Session %s - Packet length %d exceeds max allowed %d, resetting buffer", session.sessionID, packetLength, maxStreamBufferSize)
+                    session.streamBuffer = make([]byte, 0)
+                    break
+                }
 
-					// Process the complete SSH message
-					h.extractAndRecordSSHCommands(ip, tcp, sshMessage, session)
-					h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue, session)
+                if len(session.streamBuffer) >= expectedTotalLength {
+                    // We have a complete SSH packet
+                    completePacket := session.streamBuffer[:expectedTotalLength]
+                    sshMessage := completePacket[4:]
 
-					// Remove the processed packet from buffer
-					session.streamBuffer = session.streamBuffer[expectedTotalLength:]
-				} else {
-					// Incomplete packet, wait for more data
-					break
-				}
-			}
-		}
-	}
+                    // Process the complete SSH message
+                    h.extractAndRecordSSHCommands(ip, tcp, sshMessage, session)
+                    h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue, session)
+
+                    // Remove the processed packet from buffer
+                    session.streamBuffer = session.streamBuffer[expectedTotalLength:]
+                } else {
+                    // Incomplete packet, wait for more data
+                    break
+                }
+            }
+        }
+    }
 }
 
 // extractAndRecordSSHCommands extracts SSH commands from packets and saves them to database
