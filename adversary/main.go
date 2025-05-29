@@ -26,12 +26,15 @@ var (
 )
 
 func main() {
-	time.Sleep(10 * time.Second) // wait for listener to be up
-
 	// Load environment variables from .env file
 	err := godotenv.Load()
 	if err != nil {
 		log.Println("Warning: Error loading .env file:", err)
+	}
+
+	if sleep := os.Getenv("ENABLE_SLEEP"); strings.ToLower(sleep) != "false" {
+		log.Println("Waiting 10 seconds...")
+		time.Sleep(10 * time.Second) // wait for listener to be up
 	}
 
 	// Set up database connection

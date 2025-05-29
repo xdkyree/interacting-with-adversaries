@@ -151,11 +151,12 @@ services:
       bash -c '
         if [ "$ENABLE_ADVERSARY" != "false" ]; then
           echo "Starting adversary...";
-          if [ "$DEBUG_ADVERSARY" = "true"]; then
+          if [ "$DEBUG_ADVERSARY" = "true" ]; then
             echo "Adversary in debug mode, keeping container open without running ";
             echo "Exec into container with: docker exec -it adversary bash";
-            tail -f /dev/null
+            tail -f /dev/null;
           fi
+          echo "Executing attack binary immidiately";
           exec ./attack  # Replace with your actual script/binary
         fi
         echo "Adversary disabled via ENABLE_ADVERSARY=false";

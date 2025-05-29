@@ -5,12 +5,12 @@ import (
 	"log"
 	"os"
 
-	"synackspoofer/pkg/database" // New import
-	"synackspoofer/pkg/models"   // New import
+	"synackspoofer/pkg/database"
+	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/protocols"
-	"synackspoofer/pkg/webserver"
 
 	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
 	"github.com/urfave/cli"
 )
@@ -47,6 +47,7 @@ func main() {
 
 		// Initialize SSH handler if flag is set
 		var sshHandler *protocols.SSHHandler
+		var httpHandler *protocols.HTTPHandler
 
 		connection, err := database.Connect()
 		if err != nil {
@@ -75,10 +76,18 @@ func main() {
 			}
 		}
 
+		// Initialize the HTTP handler
+		httpHandler = protocols.NewHTTPHandler(httpQueue)
+		if httpHandler == nil {
+			log.Fatalln("Failed to create HTTP handler")
+		} else {
+			log.Println("Succesfully created handler")
+		}
+
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		go webserver.StartHTTPServer(httpQueue, uploadQueue)
+		// go webserver.StartHTTPServer(httpQueue, uploadQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
@@ -107,17 +116,34 @@ func main() {
 			// Packet capture loop
 			packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 			for packet := range packetSource.Packets() {
-
 				if synspoofing {
-					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
-						log.Printf("Error handling TCP packet by handler: %v", err)
-					}
-
-					// Also process with SSH handler if initialized successfully
-					if sshHandler != nil {
-						if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
-							log.Printf("Error handling SSH packet: %v", err)
+					if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+						tcp, ok := tcpLayer.(*layers.TCP)
+						if !ok {
+							log.Println("Failed to cast TCP layer")
+						} else {
+							// Port-based protocol dispatch
+							switch tcp.DstPort {
+							case 22: // SSH
+								if sshHandler != nil {
+									if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+										log.Printf("Error handling SSH packet: %v", err)
+									}
+								}
+							case 80, 8080: // HTTP
+								if httpHandler != nil {
+									if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+										log.Printf("Error handling HTTP packet: %v", err)
+									}
+								}
+							default: // Default to TCP handler
+								if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
+									log.Printf("Unhandled TCP port: %d", tcp.DstPort)
+								}
+							}
 						}
+					} else {
+						log.Printf("No TCP layer detected in packet")
 					}
 				}
 				database.ProcessAndQueuePacketForDB(packet, tcpQueue, sshHandler)
