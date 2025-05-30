@@ -2,6 +2,7 @@ package protocols
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"log"
@@ -10,7 +11,6 @@ import (
 	"os" // For reading index.html
 	"strings"
 	"synackspoofer/pkg/models"
-	"sync" // For sync.Once to load index.html
 	"time"
 
 	"github.com/google/gopacket"
@@ -25,32 +25,23 @@ LOADING HTML CONTENT SECTION
 
 var (
 	indexHTMLContent []byte
-	loadIndexOnce    sync.Once
 	indexHTMLError   error
 )
 
-const defaultIndexHTMLPath = "./pkg/webserver/cached_html/admin.html" // Or configure this path
+const defaultIndexHTMLPath = "./pkg/webserver/cached_html/login.html" // Or configure this path
+const HTMLCachePath = "./pkg/webserver/cached_html/"
 
 // loadStaticIndexHTML loads the index.html file content once.
-func loadStaticIndexHTML() {
-	loadIndexOnce.Do(func() {
-		// Try to read from the configured path, or a default path.
-		// You might want to make this path configurable via environment variable or flag.
-		path := os.Getenv("INDEX_HTML_PATH")
-		if path == "" {
-			path = defaultIndexHTMLPath
-		}
-
-		log.Printf("[HTTPHandler] Loading static index.html from: %s", path)
-		indexHTMLContent, indexHTMLError = os.ReadFile(path)
-		if indexHTMLError != nil {
-			log.Printf("[HTTPHandler] CRITICAL: Could not load index.html from %s: %v. Serving a default error page.", path, indexHTMLError)
-			// Define a fallback page if index.html is missing
-			indexHTMLContent = []byte("<html><head><title>Error</title></head><body><h1>Service Temporarily Unavailable</h1><p>The requested page could not be loaded. Please try again later.</p></body></html>")
-		} else {
-			log.Printf("[HTTPHandler] Successfully loaded index.html (%d bytes)", len(indexHTMLContent))
-		}
-	})
+func loadStaticIndexHTML(path string) {
+	log.Printf("[HTTPHandler] Loading static index.html from: %s", path)
+	indexHTMLContent, indexHTMLError = os.ReadFile(path)
+	if indexHTMLError != nil {
+		log.Printf("[HTTPHandler] CRITICAL: Could not load index.html from %s: %v. Serving a default error page.", path, indexHTMLError)
+		// Define a fallback page if index.html is missing
+		indexHTMLContent = []byte("<html><head><title>Error</title></head><body><h1>Service Temporarily Unavailable</h1><p>The requested page could not be loaded. Please try again later.</p></body></html>")
+	} else {
+		log.Printf("[HTTPHandler] Successfully loaded index.html (%d bytes)", len(indexHTMLContent))
+	}
 }
 
 /*
@@ -76,7 +67,7 @@ SETTING UP HTTP SERVER
 // It starts an active HTTP server.
 func NewHTTPHandler(dbQueue chan models.HTTPRequest) *HTTPHandler {
 	log.Println("Starting HTTP server")
-	loadStaticIndexHTML() // Ensure index.html is loaded (or attempted) at least once
+	loadStaticIndexHTML(defaultIndexHTMLPath) // Ensure index.html is loaded (or attempted) at least once with the default path
 
 	handler := &HTTPHandler{
 		httpDbQueue: dbQueue,
@@ -112,7 +103,7 @@ func (h *HTTPHandler) startHTTPServer() {
 			}
 			continue
 		}
-
+		
 		// Handle each connection in a new goroutine to allow concurrent requests
 		go h.handleHTTPConnection(conn)
 	}
@@ -136,6 +127,22 @@ func (h *HTTPHandler) handleHTTPConnection(conn net.Conn) {
 		}
 		return
 	}
+	
+	reqURI := httpRequest.RequestURI
+	log.Println("[HTTPHandler] Processing HTTP request:", reqURI)
+	if strings.Contains(reqURI, "upl") {
+		loadStaticIndexHTML(HTMLCachePath + "upl.html") // Load upl.html if requested
+		log.Println("[HTTPHandler] Loading upload.html for request:", reqURI)
+	} else if strings.Contains(reqURI, "login") {
+		loadStaticIndexHTML(HTMLCachePath + "login.html") // Load login.html if requested
+	} else if strings.Contains(reqURI, "index") || strings.Contains(reqURI, "admin") {
+		loadStaticIndexHTML(HTMLCachePath + "admin.html")
+	} else if strings.Contains(reqURI, "logout") {
+		loadStaticIndexHTML(HTMLCachePath + "logout.html")
+	} else {
+		loadStaticIndexHTML(defaultIndexHTMLPath) // Load default index.html
+	}
+
 	defer httpRequest.Body.Close() // Make sure the reading resources are freed
 
 	// Log extracted HTTP request details
@@ -143,7 +150,7 @@ func (h *HTTPHandler) handleHTTPConnection(conn net.Conn) {
 	var headersForDB strings.Builder
 	for name, values := range httpRequest.Header {
 		for _, value := range values {
-			log.Printf("[HTTPHandler] Header: %s: %s", name, value)
+			// log.Printf("[HTTPHandler] Header: %s: %s", name, value)
 			headersForDB.WriteString(fmt.Sprintf("%s: %s\n", name, value))
 		}
 	}
@@ -178,31 +185,31 @@ func (h *HTTPHandler) handleHTTPConnection(conn net.Conn) {
 
 	// Serve the static index.html content
 	// Check if index.html was loaded successfully during initialization
-	// if indexHTMLError != nil {
-	// 	// Serve an error if index.html couldn't be loaded (already logged)
-	// 	http.Error(connWriter{conn}, "Internal Server Error: Could not load page.", http.StatusInternalServerError)
-	// 	log.Printf("[HTTPHandler] >>> Served 500 Internal Server Error (index.html load failed) to %s", clientAddr)
-	// 	return
-	// }
+	if indexHTMLError != nil {
+		// Serve an error if index.html couldn't be loaded (already logged)
+		http.Error(connWriter{conn}, "Internal Server Error: Could not load page.", http.StatusInternalServerError)
+		log.Printf("[HTTPHandler] >>> Served 500 Internal Server Error (index.html load failed) to %s", clientAddr)
+		return
+	}
 
-	// resp := http.Response{
-	// 	StatusCode:    http.StatusOK,
-	// 	ProtoMajor:    1,
-	// 	ProtoMinor:    1,
-	// 	Header:        make(http.Header),
-	// 	ContentLength: int64(len(indexHTMLContent)),
-	// 	Body:          io.NopCloser(bytes.NewReader(indexHTMLContent)),
-	// }
-	// resp.Header.Set("Content-Type", "text/html; charset=utf-8")
-	// resp.Header.Set("Server", "Apache/2.4.52 (Ubuntu)") // Common fake server
-	// resp.Header.Set("Connection", "close")              // Close connection after response
+	resp := http.Response{
+		StatusCode:    http.StatusOK,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        make(http.Header),
+		ContentLength: int64(len(indexHTMLContent)),
+		Body:          io.NopCloser(bytes.NewReader(indexHTMLContent)),
+	}
+	resp.Header.Set("Content-Type", "text/html; charset=utf-8")
+	resp.Header.Set("Server", "Apache/2.4.52 (Ubuntu)") // Common fake server
+	resp.Header.Set("Connection", "close")              // Close connection after response
 
-	// err = resp.Write(conn)
-	// if err != nil {
-	// 	log.Printf("[HTTPHandler] Error writing static HTTP response to %s: %v", clientAddr, err)
-	// } else {
-	// 	log.Printf("[HTTPHandler] >>> Sent static index.html (200 OK) to %s", clientAddr)
-	// }
+	err = resp.Write(conn)
+	if err != nil {
+		log.Printf("[HTTPHandler] Error writing static HTTP response to %s: %v", clientAddr, err)
+	} else {
+		log.Printf("[HTTPHandler] >>> Sent static index.html (200 OK) to %s", clientAddr)
+	}
 
 }
 
