@@ -275,3 +275,31 @@ func firstN(s string, n int) string {
 	}
 	return s
 }
+
+func tcpFlagsToString(tcp *layers.TCP) string {
+	flags := ""
+	if tcp.FIN {
+		flags += "FIN,"
+	}
+	if tcp.SYN {
+		flags += "SYN,"
+	}
+	if tcp.RST {
+		flags += "RST,"
+	}
+	if tcp.PSH {
+		flags += "PSH,"
+	}
+	if tcp.ACK {
+		flags += "ACK,"
+	}
+	if tcp.URG {
+		flags += "URG,"
+	}
+
+	if len(flags) > 0 {
+		return flags[:len(flags)-1]
+	}
+	return "none"
+}
+
