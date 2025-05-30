@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/csv"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -26,6 +27,11 @@ var (
 )
 
 func main() {
+	var interfaceFlag = flag.String("interface", "eth0", "Network interface to use for packet capture and sending")
+	flag.Parse()
+
+	time.Sleep(10 * time.Second) // wait for listener to be up
+
 	// Load environment variables from .env file
 	err := godotenv.Load()
 	if err != nil {
@@ -53,9 +59,8 @@ func main() {
 
 			// Start capturing responses in a separate goroutine and wait for it to be ready
 			readyChan := make(chan bool)
-			go captureResponses("eth1", readyChan)
-			<-readyChan // Wait until capture is ready
-
+			go captureResponses(*interfaceFlag, readyChan)
+			<-readyChan
 			log.Println("Response capture and database saving initialized and ready")
 		}
 	}
@@ -82,7 +87,10 @@ func main() {
 		log.Println("No packet limit specified, will send all packets from the CSV")
 	}
 
-	iface := "eth0"
+	// Use CLI flag for interface
+	iface := *interfaceFlag
+	log.Printf("Using network interface: %s", iface)
+
 	dstIP := net.ParseIP("192.168.97.3") // listener container IP
 	srcIP := net.ParseIP("192.168.97.4") // adversary container IP
 
@@ -156,6 +164,93 @@ func main() {
 		time.Sleep(1 * time.Second) // Give time for final batch to be processed
 		log.Println("Done saving responses.")
 	}
+
+	// NEW: Keep capturing packets infinitely to keep container alive
+	log.Println("🔄 Entering infinite packet capture mode to keep container alive...")
+	log.Println("   - Capturing ALL TCP traffic from listener for analysis")
+	log.Println("   - Container will stay running until manually stopped")
+
+	// Open a new handle for infinite capture (or reuse existing one)
+	captureHandle, err := pcap.OpenLive(iface, 65536, true, pcap.BlockForever)
+	if err != nil {
+		log.Fatalf("Error opening interface for infinite capture: %v", err)
+	}
+	defer captureHandle.Close()
+
+	// Set filter to capture ONLY TCP packets from listener
+	filter := "tcp and host 192.168.97.3" // Only TCP traffic from/to listener
+	err = captureHandle.SetBPFFilter(filter)
+	if err != nil {
+		log.Printf("Warning: Failed to set capture filter, capturing all traffic: %v", err)
+	}
+
+	log.Printf("📡 Infinite TCP packet capture started on %s - capturing TCP traffic from listener", iface)
+
+	// Infinite packet capture loop
+	packetSource := gopacket.NewPacketSource(captureHandle, captureHandle.LinkType())
+	packetCount := 0
+	for packet := range packetSource.Packets() {
+		packetCount++
+
+		// Log every 100 packets to show activity
+		if packetCount%100 == 0 {
+			log.Printf("📊 Captured %d TCP packets (keeping container alive)", packetCount)
+		}
+
+		// Log ONLY TCP packets from listener
+		if ipLayer := packet.Layer(layers.LayerTypeIPv4); ipLayer != nil {
+			ip, _ := ipLayer.(*layers.IPv4)
+
+			// Log TCP packets only
+			if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+				tcp, _ := tcpLayer.(*layers.TCP)
+				log.Printf("🔍 TCP traffic: %s:%d -> %s:%d [%s%s%s%s%s%s]",
+					ip.SrcIP, tcp.SrcPort, ip.DstIP, tcp.DstPort,
+					func() string {
+						if tcp.SYN {
+							return "SYN "
+						} else {
+							return ""
+						}
+					}(),
+					func() string {
+						if tcp.ACK {
+							return "ACK "
+						} else {
+							return ""
+						}
+					}(),
+					func() string {
+						if tcp.FIN {
+							return "FIN "
+						} else {
+							return ""
+						}
+					}(),
+					func() string {
+						if tcp.RST {
+							return "RST "
+						} else {
+							return ""
+						}
+					}(),
+					func() string {
+						if tcp.PSH {
+							return "PSH "
+						} else {
+							return ""
+						}
+					}(),
+					func() string {
+						if tcp.URG {
+							return "URG "
+						} else {
+							return ""
+						}
+					}())
+			}
+		}
+	}
 }
 
 // Helper function to get MAC address for an interface
@@ -181,14 +276,14 @@ func captureResponses(interfaceName string, readyChan chan bool) {
 	}
 	defer handle.Close()
 
-	// Create a packet capture filter to only capture packets from listener IP (192.168.97.3)
-	filter := "src host 192.168.97.3"
+	// Create a packet capture filter to capture ONLY TCP packets from listener IP
+	filter := "tcp and src host 192.168.97.3 and dst host 192.168.97.4" // Only TCP traffic from listener
 	err = handle.SetBPFFilter(filter)
 	if err != nil {
 		log.Fatalf("Error setting BPF filter for response capture: %v", err)
 	}
 
-	log.Printf("Capturing responses on interface: %s", interfaceName)
+	log.Printf("Capturing TCP responses on interface: %s (from listener 192.168.97.3)", interfaceName)
 
 	// Signal that we're ready to capture
 	readyChan <- true
@@ -196,8 +291,19 @@ func captureResponses(interfaceName string, readyChan chan bool) {
 	// Packet capture loop
 	packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 	for packet := range packetSource.Packets() {
-		// Process each packet
+		// Process each TCP packet from listener
 		database.ProcessAndQueueResponsePacket(packet, responseQueue)
+
+		// Log TCP packets only
+		if ipLayer := packet.Layer(layers.LayerTypeIPv4); ipLayer != nil {
+			ip, _ := ipLayer.(*layers.IPv4)
+
+			if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+				tcp, _ := tcpLayer.(*layers.TCP)
+				log.Printf("📨 TCP Response captured: %s:%d -> %s:%d",
+					ip.SrcIP, tcp.SrcPort, ip.DstIP, tcp.DstPort)
+			}
+		}
 	}
 }
 

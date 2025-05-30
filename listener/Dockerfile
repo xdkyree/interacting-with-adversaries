@@ -1,26 +1,29 @@
 # Specifies a parent image
-FROM golang:1.23
- 
-# Creates an app directory to hold your app’s source code
+FROM golang:1.23-alpine AS builder
+
+# Install build dependencies
+RUN apk add --no-cache gcc musl-dev libpcap-dev
+
 WORKDIR /app
- 
-# Copies everything from your root directory into /app
 COPY . .
- 
+
 ENV TZ=Europe/Berlin
 
-# Installs Go dependencies
+# Build the application
 RUN go mod download
+RUN go build -o godocker ./cmd
 
-RUN apt update
-RUN apt install -y libpcap-dev
- 
-# Builds your app with optional configuration
-RUN go build -o godocker ./cmd/main.go
+FROM alpine:latest
 
- 
-# Tells Docker which network port your container listens on
-# EXPOSE 8080
- 
-# Specifies the executable command that runs when the container starts
-CMD [ “” ]
+# Install runtime dependencies including iptables
+RUN apk add --no-cache libpcap iptables
+
+WORKDIR /app
+
+# Copy the binary from builder
+COPY --from=builder /app/godocker .
+
+# Make sure the binary is executable
+RUN chmod +x ./godocker
+
+CMD ["./godocker"]
