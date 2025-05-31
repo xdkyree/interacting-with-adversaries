@@ -60,6 +60,15 @@ services:
             Payload String
           ) ENGINE = MergeTree()
           ORDER BY (timestamp, SrcIP, DstIP);
+          CREATE TABLE IF NOT EXISTS views.http_uploads (
+            timestamp DateTime DEFAULT now(),
+            filename String,
+            content_base64 String,
+            content_type String,
+            remote_addr String,
+            user_agent String
+          ) ENGINE = MergeTree()
+          ORDER BY (timestamp, remote_addr);
           CREATE TABLE IF NOT EXISTS http_requests (
             method String,
             url String,
@@ -67,6 +76,7 @@ services:
             body String,
             remote_addr String,
             user_agent String,
+            timestamp DateTime DEFAULT now()
           ) ENGINE = MergeTree()
       ORDER BY (remote_addr)
         ";
@@ -116,6 +126,22 @@ services:
       DATABASE: views
       DATABASE_USER: hackinglab
       DATABASE_PASSWORD: password
+    entrypoint: >
+      bash -c '
+        if [ "$ENABLE_ADVERSARY" != "false" ]; then
+          echo "Starting adversary...";
+          if [ "$DEBUG_ADVERSARY" = "true" ]; then
+            echo "Adversary in debug mode, keeping container open without running ";
+            echo "Exec into container with: docker exec -it adversary bash";
+            tail -f /dev/null;
+          fi
+          echo "Executing attack binary immidiately";
+          exec ./attack  # Replace with your actual script/binary
+        fi
+        echo "Adversary disabled via ENABLE_ADVERSARY=false";
+        echo "Adversary container is exiting";
+        exit 0;
+      '
     networks:
       simulation_net:
         ipv4_address: 192.168.97.4

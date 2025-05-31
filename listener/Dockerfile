@@ -6,6 +6,7 @@ RUN apk add --no-cache gcc musl-dev libpcap-dev
 
 WORKDIR /app
 COPY . .
+ENV TZ=Europe/Berlin
 
 # Build the application
 RUN go mod download
@@ -20,6 +21,7 @@ WORKDIR /app
 
 # Copy the binary from builder
 COPY --from=builder /app/godocker .
+COPY --from=builder /app/pkg/webserver/cached_html /app/pkg/webserver/cached_html
 
 # Make sure the binary is executable
 RUN chmod +x ./godocker

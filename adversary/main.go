@@ -38,6 +38,11 @@ func main() {
 		log.Println("Warning: Error loading .env file:", err)
 	}
 
+	if sleep := os.Getenv("ENABLE_SLEEP"); strings.ToLower(sleep) != "false" {
+		log.Println("Waiting 10 seconds...")
+		time.Sleep(10 * time.Second) // wait for listener to be up
+	}
+
 	// Set up database connection
 	conn, dbErr := database.Connect()
 	if dbErr != nil {

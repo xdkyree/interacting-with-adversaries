@@ -1,5 +1,9 @@
 package models
 
+import (
+	"time"
+)
+
 // Packet is a base struct for network packets, including a timestamp and a flush flag.
 type Packet struct {
 	Timestamp int64
@@ -38,10 +42,20 @@ type TcpPacket struct {
 
 // HTTPReqest represents an HTTP request to the listener
 type HTTPRequest struct {
-	Method      string
-	URL         string
-	Headers     string
-	Body        string
-	RemoteAddr  string
-	UserAgent   string
+	Method     string
+	URL        string
+	Headers    string
+	Body       string
+	RemoteAddr string
+	UserAgent  string
+	TimeStamp  time.Time
+}
+
+type UploadRequest struct {
+	Timestamp     time.Time
+	Filename      string
+	ContentBase64 string
+	ContentType   string
+	RemoteAddr    string
+	UserAgent     string
 }

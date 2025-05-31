@@ -10,7 +10,6 @@ import (
 	"synackspoofer/pkg/database"
 	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/protocols"
-	"synackspoofer/pkg/webserver"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -57,17 +56,22 @@ func main() {
 		log.Printf("SSH session timeout set to: %v", sessionTimeout)
 
 		// Set up database connection first
+		// Initialize SSH handler if flag is set
+		var httpHandler *protocols.HTTPHandler
+
 		connection, err := database.Connect()
 		if err != nil {
 			log.Fatalf("Couldn't establish connection to database: %v", err)
 		}
 		database.EnsureHTTPRequestsTableExists(connection)
-		tcpQueue := make(chan models.TcpPacket, 10000)   // Use models package
+		database.EnsureUploadsTableExists(connection)
+		tcpQueue := make(chan models.TcpPacket, 10000)    // Use models package
 		httpQueue := make(chan models.HTTPRequest, 10000) // Use http requests
+		uploadQueue := make(chan models.UploadRequest, 100)
 
-		go database.SaveTCPPackets(connection, tcpQueue) // Use database package
+		go database.SaveTCPPackets(connection, tcpQueue)    // Use database package
 		go database.SaveHTTPRequests(connection, httpQueue) // Use database package
-
+		go database.SaveUploadRequests(connection, uploadQueue)
 
 		fmt.Println("Database connection set up!")
 
@@ -79,11 +83,18 @@ func main() {
 		} else {
 			log.Println("SSH packet handler initialized successfully.")
 		}
+		// Initialize the HTTP handler
+		httpHandler = protocols.NewHTTPHandler(httpQueue)
+		if httpHandler == nil {
+			log.Fatalln("Failed to create HTTP handler")
+		} else {
+			log.Println("Succesfully created handler")
+		}
 
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		go webserver.StartHTTPServer(httpQueue)
+		// go webserver.StartHTTPServer(httpQueue, uploadQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
@@ -125,6 +136,16 @@ func main() {
 							if sshHandler != nil {
 								if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
 									log.Printf("Error handling SSH packet: %v", err)
+								}
+								handled = true
+							}
+						}
+					} else if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+						if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 80 {
+							// This is HTTP traffic - let HTTP handler handle it exclusively
+							if httpHandler != nil {
+								if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+									log.Printf("Error handling HTTP packet: %v", err)
 								}
 								handled = true
 							}

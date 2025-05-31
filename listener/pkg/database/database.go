@@ -157,6 +157,7 @@ func prepareTCPBatch(conn driver.Conn) (driver.Batch, error) {
 	ctx := context.Background()
 	return conn.PrepareBatch(ctx, "INSERT INTO tcppackets", driver.WithReleaseConnection())
 }
+
 // EnsureHTTPRequestsTableExists creates the requests table if it doesn't exist
 func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 	ctx := context.Background()
@@ -168,12 +169,28 @@ func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 			body String,
 			remote_addr String,
 			user_agent String,
+			timestamp DateTime DEFAULT now(),
 		) ENGINE = MergeTree()
-		ORDER BY (remote_addr)
+		ORDER BY (timestamp, remote_addr)
 	`
 	return conn.Exec(ctx, query)
 }
 
+func EnsureUploadsTableExists(conn driver.Conn) error {
+	ctx := context.Background()
+	query := `
+		CREATE TABLE IF NOT EXISTS http_uploads (
+			filename String,
+			content_base64 String,
+			content_type String,
+			remote_addr String,
+			user_agent String,
+			timestamp DateTime DEFAULT now()
+		) ENGINE = MergeTree()
+		ORDER BY (timestamp, remote_addr)
+	`
+	return conn.Exec(ctx, query)
+}
 
 // EnsureHTTPRequestsTableExists prepares a batch for inserting HTTP requests
 func PrepareHTTPRequestsBatch(conn driver.Conn) (driver.Batch, error) {
@@ -182,61 +199,112 @@ func PrepareHTTPRequestsBatch(conn driver.Conn) (driver.Batch, error) {
 	return conn.PrepareBatch(ctx, "INSERT INTO http_requests")
 }
 
+func PrepareUploadBatch(conn driver.Conn) (driver.Batch, error) {
+	ctx := context.Background()
+	return conn.PrepareBatch(ctx, "INSERT INTO http_uploads")
+}
 
 func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 	batch, err := PrepareHTTPRequestsBatch(conn)
 	if err != nil {
 		log.Panicf("Failed to prepare HTTP requests batch: %v", err)
 	}
-	
+
 	log.Println("HTTP requests batch created for database saving...")
 	httpPackets := 0
 	flush := false
 	for {
-		select{
-			case request := <-responsequeue:
-				if httpPackets >= 5 {
-					flush = true
+		select {
+		case request := <-responsequeue:
+			log.Println("%d", httpPackets)
+			if httpPackets >= 5 {
+				flush = true
+			}
+			if flush {
+				log.Println("Flushing HTTP requests batch to database...")
+				err = batch.Send()
+				log.Print("Batch: ", batch)
+				if err != nil {
+					log.Printf("Error sending HTTP requests batch to database: %v", err)
 				}
-				if flush {
-					log.Println("Flushing HTTP requests batch to database...")
-					err = batch.Send()
-					log.Print("Batch: ", batch)
-					if err != nil {
-						log.Printf("Error sending HTTP requests batch to database: %v", err)
-					}
-					batch, err = PrepareHTTPRequestsBatch(conn)
-					if err != nil {
-						log.Panicf("Failed to re-prepare HTTP requests batch: %v", err)
-					}
-					httpPackets = 0
-					flush = false
-				} else {
-					log.Printf("Received HTTP request: %s %s %s %s %s %s\n ",
-						request.Method,
-						request.URL,
-						request.Headers,
-						request.Body,
-						request.RemoteAddr,
-						request.UserAgent)
-						
-					err = batch.Append(
-						request.Method,
-						request.URL,
-						request.Headers,
-						request.Body,
-						request.RemoteAddr,
-						request.UserAgent,
-					)
-					if err != nil {
-						log.Printf("ERROR in batching HTTP request: %v", err)
-					}
-					httpPackets++
+				batch, err = PrepareHTTPRequestsBatch(conn)
+				if err != nil {
+					log.Panicf("Failed to re-prepare HTTP requests batch: %v", err)
 				}
+				httpPackets = 0
+				flush = false
+			} else {
+				// log.Printf("Received HTTP request: %s %s %s %s %s %s %s\n ",
+				// 	request.Method,
+				// 	request.URL,
+				// 	request.Headers,
+				// 	request.Body,
+				// 	request.RemoteAddr,
+				// 	request.UserAgent,
+				// 	request.TimeStamp)
+
+				err = batch.Append(
+					request.Method,
+					request.URL,
+					request.Headers,
+					request.Body,
+					request.RemoteAddr,
+					request.UserAgent,
+					request.TimeStamp,
+				)
+				if err != nil {
+					log.Printf("ERROR in batching HTTP request: %v", err)
+				}
+				httpPackets++
+			}
 		}
 	}
 }
 
+func SaveUploadRequests(conn driver.Conn, uploadQueue chan models.UploadRequest) {
+	batch, err := PrepareUploadBatch(conn)
+	if err != nil {
+		log.Panicf("Failed to prepare Upload batch: %v", err)
+	}
+
+	fmt.Println("Upload batch created for database saving...")
+	uploadCount := 0
+	flush := false
+
+	for {
+		select {
+		case upload := <-uploadQueue:
+			if uploadCount >= 5 {
+				flush = true
+			}
+			if flush {
+				log.Println("Flushing upload batch to database...")
+				if err = batch.Send(); err != nil {
+					log.Printf("Error sending upload batch: %v", err)
+				}
+				batch, err = PrepareUploadBatch(conn)
+				if err != nil {
+					log.Panicf("Failed to re-prepare upload batch: %v", err)
+				}
+				uploadCount = 0
+				flush = false
+			} else {
+				err = batch.Append(
+					upload.Timestamp,
+					upload.Filename,
+					upload.ContentBase64,
+					upload.ContentType,
+					upload.RemoteAddr,
+					upload.UserAgent,
+				)
+				if err != nil {
+					log.Printf("ERROR batching upload: %v", err)
+				}
+				uploadCount++
+			}
+		}
+	}
+}
 
 // SaveTCPPackets continuously reads from tcpQueue and batches packets for insertion into the database.
 func SaveTCPPackets(conn driver.Conn, tcpQueue chan (models.TcpPacket)) {
