@@ -244,6 +244,7 @@ func (cw connWriter) WriteHeader(statusCode int) {
 // HandlePacket (from gopacket) is now mostly for observation/logging.
 // The active listener (startHTTPServer) does the primary request handling.
 func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byte) error {
+	log.Println("[HTTPHandler] Processing packet for HTTP handler...")
 	tcpLayer := packet.Layer(layers.LayerTypeTCP)
 	
 	if tcpLayer == nil {
