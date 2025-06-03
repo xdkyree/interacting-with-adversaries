@@ -29,8 +29,8 @@ var (
 	indexHTMLError   error
 )
 
-const defaultIndexHTMLPath = "./pkg/webserver/cached_html/login.html" // Or configure this path
-const HTMLCachePath = "./pkg/webserver/cached_html/"
+const defaultIndexHTMLPath = "./pkg/cached_html/login.html" // Or configure this path
+const HTMLCachePath = "./pkg/cached_html/"
 
 // loadStaticIndexHTML loads the index.html file content once.
 func loadStaticIndexHTML(path string) {
