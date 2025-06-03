@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	mrand "math/rand"
 	"net"
 	"net/http"
 	"os" // For reading index.html
@@ -73,7 +74,7 @@ func NewHTTPHandler(dbQueue chan models.HTTPRequest) *HTTPHandler {
 		httpDbQueue: dbQueue,
 	}
 
-	go handler.startHTTPServer() // Start the active listener
+	// go handler.startHTTPServer() // Start the active listener
 
 	return handler
 }
@@ -244,6 +245,7 @@ func (cw connWriter) WriteHeader(statusCode int) {
 // The active listener (startHTTPServer) does the primary request handling.
 func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byte) error {
 	tcpLayer := packet.Layer(layers.LayerTypeTCP)
+	
 	if tcpLayer == nil {
 		return nil
 	}
@@ -252,23 +254,157 @@ func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []by
 		return nil
 	}
 
-	if tcp.DstPort == 80 || tcp.SrcPort == 80 { // Or other HTTP ports you might sniff
-		ipLayer := packet.Layer(layers.LayerTypeIPv4)
-		if ipLayer == nil {
-			return nil
-		}
-		ip, _ := ipLayer.(*layers.IPv4)
-		if ip == nil {
-			return nil
-		}
-
-		log.Printf("[HTTPHandler-Sniffer] Sniffed TCP packet on port 80: %s:%d -> %s:%d Flags: %s",
-			ip.SrcIP, tcp.SrcPort, ip.DstIP, tcp.DstPort, tcpFlagsToString(tcp))
+	ipLayer := packet.Layer(layers.LayerTypeIPv4)
+	if ipLayer == nil {
+		return nil
 	}
+
+	ip, ok := ipLayer.(*layers.IPv4)
+	if !ok {
+		return nil
+	}
+
+	// Handle SYN packets (initial connection attempt)
+	if tcp.SYN && !tcp.ACK {
+		response := h.craftSynAckResponse(packet, ip, tcp)
+		if response == nil {
+			return fmt.Errorf("failed to craft SYN-ACK response")
+		}
+		packetQueue <- response
+		return nil
+
+	} else if tcp.ACK && len(tcp.Payload) > 0 {
+		h.handleDataFromACK(packet, ip, tcp, packetQueue)
+	}
+	
 	return nil
 }
 
 // Utility functions (can be shared)
+
+// handleDataFromACK processes data from an ACK packet and logs it.
+func (h *HTTPHandler) handleDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
+    payload := tcp.Payload
+
+    if len(payload) > 0 {
+		payloadString := string(payload)
+
+		if strings.Contains(payloadString, "GET") {
+			h.craftTCPResponse(packet, ip, tcp, []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nGET request received"))
+		}
+	}
+}
+
+// craftSynAckResponse creates a SYN-ACK response with proper MAC addresses
+func (h *HTTPHandler) craftSynAckResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP) []byte {
+	ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
+	if ethLayer == nil {
+		return nil
+	}
+
+	ethernet, ok := ethLayer.(*layers.Ethernet)
+	if !ok {
+		return nil
+	}
+
+	ethResponseLayer := &layers.Ethernet{
+		SrcMAC:       ethernet.DstMAC,
+		DstMAC:       ethernet.SrcMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+
+	ipLayer := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Protocol: layers.IPProtocolTCP,
+		SrcIP:    originalIP.DstIP,
+		DstIP:    originalIP.SrcIP,
+	}
+
+	tcpLayer := &layers.TCP{
+		SrcPort: originalTCP.DstPort,
+		DstPort: originalTCP.SrcPort,
+		Seq:     mrand.Uint32(),
+		Ack:     originalTCP.Seq + 1,
+		SYN:     true,
+		ACK:     true,
+		Window:  65535,
+	}
+
+	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+	buffer := gopacket.NewSerializeBuffer()
+	options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+	err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer)
+	if err != nil {
+		log.Printf("Error serializing SYN-ACK packet: %v", err)
+		return nil
+	}
+
+	return buffer.Bytes()
+}
+
+// craftTCPResponse creates a TCP response packet using Ethernet and IP headers
+func (h *HTTPHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, sshPayload []byte) []byte {
+	ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
+	if ethLayer == nil {
+		return nil
+	}
+
+	ethernet, ok := ethLayer.(*layers.Ethernet)
+	if !ok {
+		return nil
+	}
+
+	ethResponseLayer := &layers.Ethernet{
+		SrcMAC:       ethernet.DstMAC,
+		DstMAC:       ethernet.SrcMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+
+	ipLayer := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Protocol: layers.IPProtocolTCP,
+		SrcIP:    originalIP.DstIP,
+		DstIP:    originalIP.SrcIP,
+	}
+
+	ackNum := originalTCP.Seq
+	if len(originalTCP.Payload) > 0 {
+		ackNum += uint32(len(originalTCP.Payload))
+	}
+
+	tcpLayer := &layers.TCP{
+		SrcPort: originalTCP.DstPort,
+		DstPort: originalTCP.SrcPort,
+		Seq:     originalTCP.Ack,
+		Ack:     ackNum,
+		PSH:     len(sshPayload) > 0,
+		ACK:     true,
+		SYN:     false,
+		FIN:     false,
+		RST:     false,
+		Window:  65535,
+	}
+
+	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+	buffer := gopacket.NewSerializeBuffer()
+	options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+	err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer, gopacket.Payload(sshPayload))
+	if err != nil {
+		log.Printf("Error serializing TCP response: %v", err)
+		return nil
+	}
+
+	return buffer.Bytes()
+}
+
 func firstN(s string, n int) string {
 	if len(s) > n {
 		return s[:n] + "..."

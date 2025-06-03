@@ -5,11 +5,13 @@ FROM golang:1.23-alpine AS builder
 RUN apk add --no-cache gcc musl-dev libpcap-dev
 
 WORKDIR /app
-COPY . .
+COPY go.mod go.sum ./
+RUN go mod download
+
 ENV TZ=Europe/Berlin
 
 # Build the application
-RUN go mod download
+COPY . .
 RUN go build -o godocker ./cmd
 
 FROM alpine:latest
