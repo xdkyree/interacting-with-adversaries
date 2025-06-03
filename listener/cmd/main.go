@@ -139,19 +139,22 @@ func main() {
 								handled = true
 							}
 						}
-					} else if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
-						if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 80 {
-							// This is HTTP traffic - let HTTP handler handle it exclusively
-							if httpHandler != nil {
-								if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
-									log.Printf("Error handling HTTP packet: %v", err)
-								}
-								handled = true
-							}
-						}
-					}
+					} 
+					// ==== Temporarily disabled HTTP handling to avoid conflicts ====
 
+					// else if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+					// 	if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 80 {
+					// 		// This is HTTP traffic - let HTTP handler handle it exclusively
+					// 		if httpHandler != nil {
+					// 			if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+					// 				log.Printf("Error handling HTTP packet: %v", err)
+					// 			}
+					// 			handled = true
+					// 		}
+					// 	}
+					// }
 					// If not handled by SSH handler, use TCP handler
+					
 					if !handled {
 						if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
 							log.Printf("Error handling TCP packet by handler: %v", err)
