@@ -94,7 +94,6 @@ func main() {
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		// go webserver.StartHTTPServer(httpQueue, uploadQueue)
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
