@@ -70,10 +70,10 @@ func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, pac
 	log.Printf("Going to send message of length %d: %s", len(response), response)
 	// Craft the TCP response with the HTML payload
 	if webpage_len <= 1460 {
-		h.IPFragmenter(packet, webpage, packetQueue)
+		h.IPFragmenter(packet, response, packetQueue)
 		return nil
 	} else {
-		h.IPFragmenter(packet, webpage, packetQueue)
+		h.IPFragmenter(packet, response, packetQueue)
 		return nil
 	}
 }
