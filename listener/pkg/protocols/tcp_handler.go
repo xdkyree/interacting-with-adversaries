@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"fmt"
 	"log"
 	"math/rand"
 	"strconv"
@@ -29,115 +30,34 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 
 		if http_payload, err := h.parseTCPPayload(tcp.Payload); err == nil && http_payload != "" {
 
-			buffer := h.sendHTMLPayload(packet, http_payload, packetQueue)
-			if buffer == nil {
+			err := h.sendHTMLPayload(packet, http_payload, packetQueue)
+			if err != nil {
 				log.Println("Error crafting TCP response with HTML payload")
 				return nil // Skip sending if there's an error
 			}
-			log.Printf("Sending crafted TCP resp: %s", string(buffer))
-			packetQueue <- buffer // Send the crafted TCP response with HTML payload
 			return nil
-
-			// If the payload is not HTTP, we still want to send an ACK response
 		}
+
+		new_packet := []byte{}
 
 		// Handle SYN packets (initial connection attempt)
 		if tcp.SYN && !tcp.ACK {
-			log.Println("SYN packet detected, sending SYN/ACK response")
-			ipLay := packet.Layer(layers.LayerTypeIPv4)
-			ethernetLayer := packet.Layer(layers.LayerTypeEthernet)
-			if ethernetLayer == nil || ipLay == nil {
-				return nil // Not enough info to respond
-			}
-			ethernet, _ := ethernetLayer.(*layers.Ethernet)
-			ip, _ := ipLay.(*layers.IPv4)
-
-			ethLayer := &layers.Ethernet{
-				SrcMAC:       ethernet.DstMAC,
-				DstMAC:       ethernet.SrcMAC,
-				EthernetType: layers.EthernetTypeIPv4,
-			}
-
-			ipLayer := &layers.IPv4{
-				Version:  4,
-				SrcIP:    ip.DstIP,
-				DstIP:    ip.SrcIP,
-				Protocol: layers.IPProtocolTCP,
-				Id:       uint16(rand.Intn(65536)), // Random ID for the IP packet
-				TTL:      255,                      // Max TTL
-			}
-			tcpLayer := &layers.TCP{
-				SrcPort: tcp.DstPort,
-				DstPort: tcp.SrcPort,
-				Seq:     tcp.Ack,     // Sequence number is the received ACK
-				Ack:     tcp.Seq + 1, // Acknowledge the received SYN
-				SYN:     true,
-				ACK:     true,
-				Window:  14600, // Common window size
-			}
-			tcpLayer.SetNetworkLayerForChecksum(ipLayer)
-
-			buffer := gopacket.NewSerializeBuffer()
-			options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-			if err := gopacket.SerializeLayers(buffer, options, ethLayer, ipLayer, tcpLayer); err != nil {
-				log.Printf("Error serializing SYN/ACK packet: %v", err)
-				return err
-			}
-			packetQueue <- buffer.Bytes()
+			new_packet = h.craftTCPResponse(packet, nil, false, int(tcp.Seq)+1, -1, false, true, true)
 		}
-
 		// Handle ACK packets (acknowledging data or SYN/ACK)
 		if !tcp.SYN && tcp.ACK {
-			// Check if the TCP payload contains HTTP data
-
-			ipLay := packet.Layer(layers.LayerTypeIPv4)
-			ethernetLayer := packet.Layer(layers.LayerTypeEthernet)
-			if ethernetLayer == nil || ipLay == nil {
-				return nil // Not enough info to respond
-			}
-
-			ethernet, _ := ethernetLayer.(*layers.Ethernet)
-			ip, _ := ipLay.(*layers.IPv4)
-
-			ethLayer := &layers.Ethernet{
-				SrcMAC:       ethernet.DstMAC,
-				DstMAC:       ethernet.SrcMAC,
-				EthernetType: layers.EthernetTypeIPv4,
-			}
-
-			ipLayer := &layers.IPv4{
-				Version:  4,
-				SrcIP:    ip.DstIP,
-				DstIP:    ip.SrcIP,
-				Protocol: layers.IPProtocolTCP,
-				Id:       uint16(rand.Intn(65536)),
-				TTL:      255,
-			}
-			tcpLayer := &layers.TCP{
-				SrcPort: tcp.DstPort,
-				DstPort: tcp.SrcPort,
-				Seq:     tcp.Ack,
-				Ack:     tcp.Seq + uint32(len(tcp.Payload)), // Acknowledge received data
-				SYN:     false,
-				RST:     false,
-				ACK:     true,
-				Window:  14600,
-			}
-			tcpLayer.SetNetworkLayerForChecksum(ipLayer)
-
-			buffer := gopacket.NewSerializeBuffer()
-			options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-			if err := gopacket.SerializeLayers(buffer, options, ethLayer, ipLayer, tcpLayer); err != nil {
-				log.Printf("Error serializing ACK packet: %v", err)
-				return err
-			}
-			packetQueue <- buffer.Bytes()
+			new_packet = h.craftTCPResponse(packet, nil, false, int(tcp.Seq) + len(tcp.Payload), int(tcp.Ack), false, false, true)
 		}
+		if new_packet == nil {
+				log.Println("Error crafting TCP SYN response")
+				return fmt.Errorf("error crafting TCP SYN response") // Return an error instead of int
+			}
+		packetQueue <- new_packet
 	}
 	return nil
 }
 
-func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) []byte {
+func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {
 	webpage_len := len(webpage)                  // Get the length of the webpage content
 	str_webpage_len := strconv.Itoa(webpage_len) // Convert the length of the webpage to a string
 	// Send back a 200 OK response with the HTML payload
@@ -183,7 +103,7 @@ func (h *TCPHandler) parseTCPPayload(tcpPayload []byte) (string, error) {
 	return "", nil
 }
 
-func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, tcpPayload []byte, final bool, ackNum int, seqNum int, fragmented bool) []byte {
+func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, tcpPayload []byte, final bool, ackNum int, seqNum int, fragmented bool, syn bool, ack bool) []byte {
 	ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
 	originalIP := originalPacket.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
 	originalTCP := originalPacket.Layer(layers.LayerTypeTCP).(*layers.TCP)
@@ -225,8 +145,8 @@ func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, tcpPayload
 		Seq:     uint32(seqNum),
 		Ack:     uint32(ackNum),
 		PSH:     len(tcpPayload) > 0,
-		ACK:     true,
-		SYN:     false,
+		ACK:     ack,
+		SYN:     syn,
 		FIN:     final,
 		Window:  65535,
 	}
@@ -256,7 +176,7 @@ func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, tcpPayload
 	return buffer.Bytes()
 }
 
-func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packetQueue chan []byte) {
+func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {
 	tcp := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
 	ip := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
 	eth := packet.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
@@ -291,7 +211,7 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 	err := gopacket.SerializeLayers(buffer, opts, tcpLayer, gopacket.Payload([]byte(webpage)))
 	if err != nil {
 		log.Printf("Serialization error: %v", err)
-		return
+		return err
 	}
 	
 	fullPayload := buffer.Bytes()
@@ -331,7 +251,7 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 		)
 		if err != nil {
 			log.Printf("Fragment serialize error: %v", err)
-			continue
+			return err
 		}
 
 		packetQueue <- buf.Bytes()
@@ -341,6 +261,7 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 	finalAck := tcp.Seq + uint32(len(tcp.Payload))
 
 	packetQueue <- h.sendFIN(packet, finalSeq, finalAck, packetQueue)
+	return nil
 }
 
 func (h *TCPHandler) sendFIN(packet gopacket.Packet, seq uint32, ack uint32, packetQueue chan []byte) []byte {
