@@ -150,7 +150,7 @@ func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, pac
 	log.Printf("Going to send message of length %d: %s", len(response), response)
 	// Craft the TCP response with the HTML payload
 	if webpage_len <= 1460 {
-		return h.craftTCPResponse(packet, packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4), packet.Layer(layers.LayerTypeTCP).(*layers.TCP), []byte(response))
+		return h.craftTCPResponse(packet, packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4), packet.Layer(layers.LayerTypeTCP).(*layers.TCP), []byte(response), false)
 	} else {
 		h.IPFragmenter(packet, webpage, packetQueue)
 		return nil
@@ -183,7 +183,7 @@ func (h *TCPHandler) parseTCPPayload(tcpPayload []byte) (string, error) {
 	return "", nil
 }
 
-func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, tcpPayload []byte) []byte {
+func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, tcpPayload []byte, final bool) []byte {
 	ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
 	if ethLayer == nil {
 		return nil
@@ -219,7 +219,7 @@ func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP
 		PSH:     len(tcpPayload) > 0,
 		ACK:     true,
 		SYN:     false,
-		FIN:     false,
+		FIN:     final,
 		RST:     false,
 		Window:  65535,
 	}
@@ -281,10 +281,7 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 	payloadLen := len(fullPayload)
 
 	for offset := 0; offset < payloadLen; offset += fragmentSize {
-		end := offset + fragmentSize
-		if end > payloadLen {
-			end = payloadLen
-		}
+		end := min(offset + fragmentSize, payloadLen)
 
 		frag := &layers.IPv4{
 			Version:    4,
@@ -320,4 +317,57 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 
 		packetQueue <- buf.Bytes()
 	}
+	// Call after all fragments are sent
+	finalSeq := tcp.Ack + uint32(len(fullPayload)-20) // after all data bytes
+	finalAck := tcp.Seq + uint32(len(tcp.Payload)) // whatever the client sent
+
+	h.sendFIN(packet, finalSeq, finalAck, packetQueue)
+}
+
+func (h *TCPHandler) sendFIN(packet gopacket.Packet, seq uint32, ack uint32, packetQueue chan []byte) {
+	tcp := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
+	ip := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+	eth := packet.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
+
+	ipLayer := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Protocol: layers.IPProtocolTCP,
+		Id:       uint16(rand.Intn(65536)),
+		SrcIP:    ip.DstIP,
+		DstIP:    ip.SrcIP,
+	}
+
+	tcpLayer := &layers.TCP{
+		SrcPort: tcp.DstPort,
+		DstPort: tcp.SrcPort,
+		Seq:     seq,
+		Ack:     ack,
+		FIN:     true,
+		ACK:     true,
+		Window:  65535,
+	}
+	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+	ethLayer := &layers.Ethernet{
+		SrcMAC:       eth.DstMAC,
+		DstMAC:       eth.SrcMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+	err := gopacket.SerializeLayers(buf, opts,
+		ethLayer,
+		ipLayer,
+		tcpLayer,
+	)
+	if err != nil {
+		log.Printf("FIN packet serialization error: %v", err)
+		return
+	}
+
+	packetQueue <- buf.Bytes()
 }
