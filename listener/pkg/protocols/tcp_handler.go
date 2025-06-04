@@ -1,12 +1,17 @@
 package protocols
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"log"
 	"math/rand"
+	"net/http"
 	"strconv"
 	"strings"
+	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/utils"
+	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
@@ -14,11 +19,16 @@ import (
 
 // TCPHandler implements the ProtocolHandler interface for TCP packets.
 // It handles SYN/ACK spoofing.
-type TCPHandler struct{}
+type TCPHandler struct{
+	httpDbQueue		chan models.HTTPRequest // Channel to send HttpRequest data to DB
+}
 
 // NewTCPHandler creates a new TCPHandler.
-func NewTCPHandler() *TCPHandler {
-	return &TCPHandler{}
+func NewTCPHandler(dbQueue chan models.HTTPRequest) *TCPHandler {
+	handler := &TCPHandler{
+		httpDbQueue: dbQueue,
+	}
+	return handler
 }
 
 // HandlePacket processes an incoming TCP packet and sends a SYN/ACK response if appropriate.
@@ -29,7 +39,7 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		tcp, _ := tcpLay.(*layers.TCP)
 
 		if http_payload, err := h.parseTCPPayload(tcp.Payload); err == nil && http_payload != "" {
-
+			h.saveToDB(packet)
 			err := h.sendHTMLPayload(packet, http_payload, packetQueue)
 			if err != nil {
 				log.Println("Error crafting TCP response with HTML payload")
@@ -56,6 +66,58 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 	}
 	return nil
 }
+
+func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
+	tcpLayer := packet.Layer(layers.LayerTypeTCP)
+	if tcpLayer != nil {
+		tcp, _ := tcpLayer.(*layers.TCP)
+		ipLayer := packet.Layer(layers.LayerTypeIPv4)
+		if ipLayer != nil {
+			ip, _ := ipLayer.(*layers.IPv4)
+
+			payload := tcp.Payload
+			if len(payload) == 0 {
+				return
+			}
+
+			// Try to parse the HTTP request from the payload
+			reader := bufio.NewReader(bytes.NewReader(payload))
+			req, err := http.ReadRequest(reader)
+			if err != nil {
+				// Not a valid HTTP request
+				return
+			}
+
+			// Extract headers
+			var headers strings.Builder
+			for name, values := range req.Header {
+				for _, value := range values {
+					headers.WriteString(name + ": " + value + "\n")
+				}
+			}
+
+			// Extract body (limited support, usually not present in GET)
+			var bodyBuf bytes.Buffer
+			if req.ContentLength > 0 {
+				bodyBuf.ReadFrom(req.Body)
+			}
+
+			httpRequest := models.HTTPRequest{
+				Method:     req.Method,
+				URL:        req.URL.String(),
+				Headers:    headers.String(),
+				Body:       bodyBuf.String(),
+				RemoteAddr: ip.SrcIP.String(),
+				UserAgent:  req.UserAgent(),
+				TimeStamp:  time.Now(),
+			}
+			log.Printf("HttpRequest: %+v", httpRequest)
+			h.httpDbQueue <- httpRequest
+		}
+	}
+}
+
+
 
 func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {
 	webpage_len := len(webpage)                  // Get the length of the webpage content

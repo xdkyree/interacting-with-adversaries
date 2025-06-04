@@ -41,7 +41,6 @@ func main() {
 		interfaceName := c.String("interface")
 		serverAddrStr := c.String("subnet")
 		synspoofing := true
-		tcpHandler := protocols.NewTCPHandler()
 
 		// Read SSH session timeout from environment variable
 		sessionTimeoutStr := os.Getenv("SSH_SESSION_TIMEOUT")
@@ -93,6 +92,14 @@ func main() {
 
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
+		}
+
+		
+		tcpHandler := protocols.NewTCPHandler(httpQueue)
+		if tcpHandler == nil {
+			log.Fatalln("Failed to create TCP handler")
+		} else {
+			log.Println("Succesfully created TCP handler")
 		}
 
 		// Open the network interface for packet capture
