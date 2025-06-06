@@ -12,7 +12,7 @@ import (
 	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/utils"
 	"time"
-
+	b64 "encoding/base64"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
@@ -21,14 +21,15 @@ import (
 // It handles SYN/ACK spoofing.
 type TCPHandler struct{
 	httpDbQueue		chan models.HTTPRequest // Channel to send HttpRequest data to DB
+	uploadQueue  	chan models.UploadRequest
 }
 
 // NewTCPHandler creates a new TCPHandler.
-func NewTCPHandler(dbQueue chan models.HTTPRequest) *TCPHandler {
-	handler := &TCPHandler{
-		httpDbQueue: dbQueue,
+func NewTCPHandler(httpQueue chan models.HTTPRequest, uploadQueue chan models.UploadRequest) *TCPHandler {
+	return &TCPHandler{
+		httpDbQueue: httpQueue,
+		uploadQueue: uploadQueue,
 	}
-	return handler
 }
 
 // HandlePacket processes an incoming TCP packet and sends a SYN/ACK response if appropriate.
@@ -67,57 +68,119 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 	return nil
 }
 
+func extractFilename(line string) string {
+    segments := strings.Split(line, ";")
+    for _, seg := range segments {
+        seg = strings.TrimSpace(seg)
+        if strings.HasPrefix(seg, "filename=") {
+            filename := strings.TrimPrefix(seg, "filename=")
+            return strings.Trim(filename, `"`)
+        }
+    }
+    return "unknown"
+}
+
 func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 	tcpLayer := packet.Layer(layers.LayerTypeTCP)
-	if tcpLayer != nil {
-		tcp, _ := tcpLayer.(*layers.TCP)
-		ipLayer := packet.Layer(layers.LayerTypeIPv4)
-		if ipLayer != nil {
-			ip, _ := ipLayer.(*layers.IPv4)
+	ipLayer := packet.Layer(layers.LayerTypeIPv4)
 
-			payload := tcp.Payload
-			if len(payload) == 0 {
+	if tcpLayer == nil || ipLayer == nil {
+		return
+	}
+
+	tcp, _ := tcpLayer.(*layers.TCP)
+	ip, _ := ipLayer.(*layers.IPv4)
+
+	payload := tcp.Payload
+	if len(payload) == 0 {
+		return
+	}
+
+	// Try to parse HTTP request
+	reader := bufio.NewReader(bytes.NewReader(payload))
+	req, err := http.ReadRequest(reader)
+	if err != nil {
+		// Not a valid HTTP request
+		return
+	}
+
+	// Extract headers
+	var headers strings.Builder
+	for name, values := range req.Header {
+		for _, value := range values {
+			headers.WriteString(name + ": " + value + "\n")
+		}
+	}
+
+	// Extract body
+	var bodyBuf bytes.Buffer
+	if req.ContentLength > 0 {
+		bodyBuf.ReadFrom(req.Body)
+	}
+	bodyString := bodyBuf.String()
+
+	// Save HTTP request metadata
+	httpRequest := models.HTTPRequest{
+		Method:     req.Method,
+		URL:        req.URL.String(),
+		Headers:    headers.String(),
+		Body:       bodyString,
+		RemoteAddr: ip.SrcIP.String(),
+		UserAgent:  req.UserAgent(),
+		TimeStamp:  time.Now(),
+	}
+	log.Printf("💾 HttpRequest: %+v", httpRequest)
+	h.httpDbQueue <- httpRequest
+
+	// Check for file upload in POST /upl
+	if req.Method == "POST" && strings.Contains(req.URL.Path, "upl") {
+		contentType := req.Header.Get("Content-Type")
+		if strings.HasPrefix(contentType, "multipart/form-data") {
+			parts := strings.Split(contentType, "boundary=")
+			if len(parts) != 2 {
+				log.Println("⚠️ No multipart boundary found")
 				return
 			}
+			boundary := strings.Trim(parts[1], " \r\n")
 
-			// Try to parse the HTTP request from the payload
-			reader := bufio.NewReader(bytes.NewReader(payload))
-			req, err := http.ReadRequest(reader)
-			if err != nil {
-				// Not a valid HTTP request
-				return
-			}
+			multipartData := bodyString
+			formParts := strings.Split(multipartData, "--"+boundary)
 
-			// Extract headers
-			var headers strings.Builder
-			for name, values := range req.Header {
-				for _, value := range values {
-					headers.WriteString(name + ": " + value + "\n")
+			for _, part := range formParts {
+				if strings.Contains(part, "Content-Disposition: form-data") &&
+					strings.Contains(part, "filename=") {
+
+					filenameLine := strings.Split(part, "\r\n")[1]
+					filename := extractFilename(filenameLine)
+
+					contentType := ""
+					if strings.Contains(part, "Content-Type:") {
+						contentType = strings.Split(part, "Content-Type:")[1]
+						contentType = strings.TrimSpace(strings.Split(contentType, "\r\n")[0])
+					}
+
+					fileStart := strings.Index(part, "\r\n\r\n")
+					if fileStart != -1 {
+						fileData := part[fileStart+4:]
+						fileData = strings.TrimSuffix(fileData, "\r\n")
+						base64Content := b64.StdEncoding.EncodeToString([]byte(fileData))
+
+						upload := models.UploadRequest{
+							Timestamp:     time.Now(),
+							Filename:      filename,
+							ContentBase64: base64Content,
+							ContentType:   contentType,
+							RemoteAddr:    ip.SrcIP.String(),
+							UserAgent:     req.UserAgent(),
+						}
+						log.Printf("📤 Upload captured: %+v", upload)
+						h.uploadQueue <- upload
+					}
 				}
 			}
-
-			// Extract body (limited support, usually not present in GET)
-			var bodyBuf bytes.Buffer
-			if req.ContentLength > 0 {
-				bodyBuf.ReadFrom(req.Body)
-			}
-
-			httpRequest := models.HTTPRequest{
-				Method:     req.Method,
-				URL:        req.URL.String(),
-				Headers:    headers.String(),
-				Body:       bodyBuf.String(),
-				RemoteAddr: ip.SrcIP.String(),
-				UserAgent:  req.UserAgent(),
-				TimeStamp:  time.Now(),
-			}
-			log.Printf("HttpRequest: %+v", httpRequest)
-			h.httpDbQueue <- httpRequest
 		}
 	}
 }
-
-
 
 func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {
 	webpage_len := len(webpage)                  // Get the length of the webpage content

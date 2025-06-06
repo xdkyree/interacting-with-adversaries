@@ -95,7 +95,7 @@ func main() {
 		}
 
 		
-		tcpHandler := protocols.NewTCPHandler(httpQueue)
+		tcpHandler := protocols.NewTCPHandler(httpQueue, uploadQueue)
 		if tcpHandler == nil {
 			log.Fatalln("Failed to create TCP handler")
 		} else {
