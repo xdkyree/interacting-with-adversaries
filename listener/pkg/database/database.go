@@ -250,7 +250,6 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 					request.Body,
 					request.RemoteAddr,
 					request.UserAgent,
-					request.TimeStamp,
 				)
 				if err != nil {
 					log.Printf("ERROR in batching HTTP request: %v", err)
