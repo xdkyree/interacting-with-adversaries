@@ -204,7 +204,6 @@ func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, pac
 }
 
 func (h *TCPHandler) parseTCPPayload(tcpPayload []byte) (string, error) {
-	log.Printf("Payload Length: %d Contents: %s \n", len(tcpPayload), string(tcpPayload))
 	if len(tcpPayload) > 0 {
 		payload_str := string(tcpPayload)
 
