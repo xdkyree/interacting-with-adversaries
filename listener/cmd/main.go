@@ -41,7 +41,6 @@ func main() {
 		interfaceName := c.String("interface")
 		serverAddrStr := c.String("subnet")
 		synspoofing := true
-		tcpHandler := protocols.NewTCPHandler()
 
 		// Read SSH session timeout from environment variable
 		sessionTimeoutStr := os.Getenv("SSH_SESSION_TIMEOUT")
@@ -94,7 +93,14 @@ func main() {
 		if serverAddrStr == "" {
 			log.Panic("Please provide a subnet to spoof...")
 		}
-		// go webserver.StartHTTPServer(httpQueue, uploadQueue)
+
+		
+		tcpHandler := protocols.NewTCPHandler(httpQueue, uploadQueue)
+		if tcpHandler == nil {
+			log.Fatalln("Failed to create TCP handler")
+		} else {
+			log.Println("Succesfully created TCP handler")
+		}
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
@@ -140,19 +146,22 @@ func main() {
 								handled = true
 							}
 						}
-					} else if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
-						if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 80 {
-							// This is HTTP traffic - let HTTP handler handle it exclusively
-							if httpHandler != nil {
-								if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
-									log.Printf("Error handling HTTP packet: %v", err)
-								}
-								handled = true
-							}
-						}
-					}
+					} 
+					// ==== Temporarily disabled HTTP handling to avoid conflicts ====
 
+					// else if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+					// 	if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 80 {
+					// 		// This is HTTP traffic - let HTTP handler handle it exclusively
+					// 		if httpHandler != nil {
+					// 			if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+					// 				log.Printf("Error handling HTTP packet: %v", err)
+					// 			}
+					// 			handled = true
+					// 		}
+					// 	}
+					// }
 					// If not handled by SSH handler, use TCP handler
+					
 					if !handled {
 						if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
 							log.Printf("Error handling TCP packet by handler: %v", err)

@@ -96,6 +96,8 @@ services:
         "sh", "-c",
         "iptables -A OUTPUT -p tcp --tcp-flags RST RST --sport 22 -j DROP && 
          iptables -A OUTPUT -p tcp --tcp-flags RST RST --dport 22 -j DROP && 
+         iptables -A OUTPUT -p tcp --tcp-flags RST RST --sport 80 -j DROP && 
+         iptables -A OUTPUT -p tcp --tcp-flags RST RST --dport 80 -j DROP && 
          ./godocker --interface eth0 --subnet 192.168.97.0/24"
       ]
     depends_on:

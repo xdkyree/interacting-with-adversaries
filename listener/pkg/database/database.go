@@ -196,7 +196,11 @@ func EnsureUploadsTableExists(conn driver.Conn) error {
 func PrepareHTTPRequestsBatch(conn driver.Conn) (driver.Batch, error) {
 	ctx := context.Background()
 	log.Printf("Preparing HTTP requests batch for database...")
-	return conn.PrepareBatch(ctx, "INSERT INTO http_requests")
+	return conn.PrepareBatch(ctx, `
+	INSERT INTO http_requests
+	(method, url, headers, body, remote_addr, user_agent)
+	VALUES (?, ?, ?, ?, ?, ?)
+`)
 }
 
 func PrepareUploadBatch(conn driver.Conn) (driver.Batch, error) {
@@ -216,7 +220,7 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 	for {
 		select {
 		case request := <-responsequeue:
-			log.Println("%d", httpPackets)
+			log.Printf("HTTP PACKETS %d", httpPackets)
 			if httpPackets >= 5 {
 				flush = true
 			}
@@ -250,7 +254,6 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 					request.Body,
 					request.RemoteAddr,
 					request.UserAgent,
-					request.TimeStamp,
 				)
 				if err != nil {
 					log.Printf("ERROR in batching HTTP request: %v", err)

@@ -71,3 +71,29 @@ func GoDotEnvVariable(key string) string {
 	}
 	return val
 }
+
+// Get the specified cached html page from the cache directory
+// And return the content as a string
+func GetCachedHTMLPage(pageName string) (string, error) {
+	cacheDir := GoDotEnvVariable("CACHE_DIR")
+	if cacheDir == "" {
+		cacheDir = "./pkg/cached_html/" // Default cache directory if not set
+	}
+
+	// Print current working directory
+	name, err := os.Getwd()
+	if err != nil {
+		log.Println("[ERROR] Could not get current working directory:", err)
+	}
+	log.Printf("Current working directory: %s", name)
+
+	filePath := cacheDir + pageName
+	content, err := os.ReadFile(filePath)
+
+	if err != nil {
+		log.Println("[WARN] Could not read cached HTML page:", filePath, "Error:", err)
+		return "", err // Return error if file not found or read fails
+	}
+
+	return string(content), nil
+} 
