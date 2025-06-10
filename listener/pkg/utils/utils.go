@@ -77,7 +77,7 @@ func GoDotEnvVariable(key string) string {
 func GetCachedHTMLPage(pageName string) (string, error) {
 	cacheDir := GoDotEnvVariable("CACHE_DIR")
 	if cacheDir == "" {
-		cacheDir = "./pkg/cached_html/" // Default cache directory if not set
+		cacheDir = "/cached_html/" // Default cache directory if not set
 	}
 
 	// Print current working directory

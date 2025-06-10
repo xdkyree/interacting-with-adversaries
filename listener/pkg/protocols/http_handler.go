@@ -6,8 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
-	"net/http"
-	"os" // For reading index.html
+	"net/http" // For reading index.html
 	"strconv"
 	"strings"
 	"synackspoofer/pkg/models"
@@ -24,30 +23,6 @@ LOADING HTML CONTENT SECTION
 ################################
 */
 
-var (
-	indexHTMLContent []byte
-	indexHTMLError   error
-)
-
-const defaultIndexHTMLPath = "./pkg/cached_html/login.html" // Or configure this path
-const HTMLCachePath = "./pkg/cached_html/"
-
-// loadStaticIndexHTML loads the index.html file content once.
-func loadStaticIndexHTML(path string) {
-	log.Printf("[HTTPHandler] Loading static index.html from: %s", path)
-	indexHTMLContent, indexHTMLError = os.ReadFile(path)
-	if indexHTMLError != nil {
-		log.Printf("[HTTPHandler] CRITICAL: Could not load index.html from %s: %v. Serving a default error page.", path, indexHTMLError)
-		// Define a fallback page if index.html is missing
-		indexHTMLContent = []byte("<html><head><title>Error</title></head><body><h1>Service Temporarily Unavailable</h1><p>The requested page could not be loaded. Please try again later.</p></body></html>")
-	} else {
-		log.Printf("[HTTPHandler] Successfully loaded index.html (%d bytes)", len(indexHTMLContent))
-	}
-}
-
-// selectHtmlForResponse chooses which cached HTML page to serve based on the request URL.
-// It's a replacement for the old string-based setHTMLPayload function.
-// It assumes you have a pre-loaded cache like: var htmlCache = make(map[string][]byte)
 func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 	path := req.URL.Path
 
@@ -86,11 +61,7 @@ Main packet handling loop
 */
 
 // NewHTTPHandler creates a new HTTP handler.
-// It starts an active HTTP server.
 func NewHTTPHandler(dbQueue chan models.HTTPRequest) *HTTPHandler {
-	log.Println("[HTTP Handler] Starting HTTP server")
-	loadStaticIndexHTML(defaultIndexHTMLPath) // Ensure index.html is loaded (or attempted) at least once with the default path
-
 	handler := &HTTPHandler{
 		httpDbQueue: dbQueue,
 	}
@@ -231,7 +202,7 @@ func (h *HTTPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, pa
 		"\r\n" +
 		webpage
 
-	log.Printf("Going to send response message of length %d:\n", len(response))
+	log.Printf("Going to send response message of length %d", len(response))
 	h.IPFragmenter(packet, response, packetQueue)
 }
 
