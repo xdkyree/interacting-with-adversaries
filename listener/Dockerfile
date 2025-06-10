@@ -23,7 +23,7 @@ WORKDIR /app
 
 # Copy the binary from builder
 COPY --from=builder /app/godocker .
-COPY --from=builder /app/pkg/cached_html /app/pkg/cached_html
+COPY --from=builder /app/pkg/cached_html /cached_html
 
 # Make sure the binary is executable
 RUN chmod +x ./godocker

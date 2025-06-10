@@ -149,8 +149,12 @@ func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 			for _, part := range formParts {
 				if strings.Contains(part, "Content-Disposition: form-data") &&
 					strings.Contains(part, "filename=") {
-
-					filenameLine := strings.Split(part, "\r\n")[1]
+					lines := strings.Split(part, "\r\n")
+					if len(lines) < 2 {
+						log.Println("⚠️ Invalid multipart part, not enough lines")
+						continue
+					}
+					filenameLine := lines[1]
 					filename := extractFilename(filenameLine)
 
 					contentType := ""
