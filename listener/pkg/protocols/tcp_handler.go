@@ -3,6 +3,7 @@ package protocols
 import (
 	"bufio"
 	"bytes"
+	b64 "encoding/base64"
 	"fmt"
 	"log"
 	"math/rand"
@@ -12,16 +13,16 @@ import (
 	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/utils"
 	"time"
-	b64 "encoding/base64"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
 
 // TCPHandler implements the ProtocolHandler interface for TCP packets.
 // It handles SYN/ACK spoofing.
-type TCPHandler struct{
-	httpDbQueue		chan models.HTTPRequest // Channel to send HttpRequest data to DB
-	uploadQueue  	chan models.UploadRequest
+type TCPHandler struct {
+	httpDbQueue chan models.HTTPRequest // Channel to send HttpRequest data to DB
+	uploadQueue chan models.UploadRequest
 }
 
 // NewTCPHandler creates a new TCPHandler.
@@ -57,27 +58,27 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		}
 		// Handle ACK packets (acknowledging data or SYN/ACK)
 		if !tcp.SYN && tcp.ACK {
-			new_packet = h.craftTCPResponse(packet, nil, false, int(tcp.Seq) + len(tcp.Payload), int(tcp.Ack), false, false, true)
+			new_packet = h.craftTCPResponse(packet, nil, false, int(tcp.Seq)+len(tcp.Payload), int(tcp.Ack), false, false, true)
 		}
 		if new_packet == nil {
-				log.Println("Error crafting TCP SYN response")
-				return fmt.Errorf("error crafting TCP SYN response") // Return an error instead of int
-			}
+			log.Println("Error crafting TCP SYN response")
+			return fmt.Errorf("error crafting TCP SYN response") // Return an error instead of int
+		}
 		packetQueue <- new_packet
 	}
 	return nil
 }
 
 func extractFilename(line string) string {
-    segments := strings.Split(line, ";")
-    for _, seg := range segments {
-        seg = strings.TrimSpace(seg)
-        if strings.HasPrefix(seg, "filename=") {
-            filename := strings.TrimPrefix(seg, "filename=")
-            return strings.Trim(filename, `"`)
-        }
-    }
-    return "unknown"
+	segments := strings.Split(line, ";")
+	for _, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		if strings.HasPrefix(seg, "filename=") {
+			filename := strings.TrimPrefix(seg, "filename=")
+			return strings.Trim(filename, `"`)
+		}
+	}
+	return "unknown"
 }
 
 func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
@@ -149,8 +150,12 @@ func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 			for _, part := range formParts {
 				if strings.Contains(part, "Content-Disposition: form-data") &&
 					strings.Contains(part, "filename=") {
-
-					filenameLine := strings.Split(part, "\r\n")[1]
+					lines := strings.Split(part, "\r\n")
+					if len(lines) < 2 {
+						log.Println("⚠️ Invalid multipart part, not enough lines")
+						continue
+					}
+					filenameLine := lines[1]
 					filename := extractFilename(filenameLine)
 
 					contentType := ""
@@ -279,7 +284,7 @@ func (h *TCPHandler) craftTCPResponse(originalPacket gopacket.Packet, tcpPayload
 
 	buffer := gopacket.NewSerializeBuffer()
 	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-	
+
 	if !fragmented {
 		// If not fragmented, we can serialize the TCP response directly
 		err := gopacket.SerializeLayers(buffer, opts, ethResponseLayer, ipLayer, tcpLayer, gopacket.Payload(tcpPayload))
@@ -337,14 +342,14 @@ func (h *TCPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packet
 		log.Printf("Serialization error: %v", err)
 		return err
 	}
-	
+
 	fullPayload := buffer.Bytes()
 
-	const fragmentSize = 1480 
+	const fragmentSize = 1480
 	payloadLen := len(fullPayload)
 
 	for offset := 0; offset < payloadLen; offset += fragmentSize {
-		end := min(offset + fragmentSize, payloadLen)
+		end := min(offset+fragmentSize, payloadLen)
 
 		frag := &layers.IPv4{
 			Version:    4,

@@ -83,7 +83,8 @@ func GetCachedHTMLPage(pageName string) (string, error) {
 	// Print current working directory
 	name, err := os.Getwd()
 	if err != nil {
-		log.Println("[ERROR] Could not get current working directory:", err)
+		log.Println("[HTML Loader] Could not get current working directory:", err)
+		return "", err // Return error if file not found or read fails
 	}
 	log.Printf("Current working directory: %s", name)
 
@@ -91,9 +92,9 @@ func GetCachedHTMLPage(pageName string) (string, error) {
 	content, err := os.ReadFile(filePath)
 
 	if err != nil {
-		log.Println("[WARN] Could not read cached HTML page:", filePath, "Error:", err)
+		log.Println("[HTML Loader] Could not read cached HTML page:", filePath, "Error:", err)
 		return "", err // Return error if file not found or read fails
 	}
 
 	return string(content), nil
-} 
+}
