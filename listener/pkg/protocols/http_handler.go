@@ -231,7 +231,7 @@ func (h *HTTPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, pa
 		"\r\n" +
 		webpage
 
-	log.Printf("Going to send response message of length %d:\n %s", len(response), response)
+	log.Printf("Going to send response message of length %d:\n", len(response))
 	h.IPFragmenter(packet, response, packetQueue)
 }
 
