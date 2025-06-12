@@ -13,7 +13,6 @@ import (
 	"synackspoofer/pkg/models"
 	"synackspoofer/pkg/utils"
 	"time"
-
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
@@ -37,6 +36,8 @@ func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 		return utils.GetCachedHTMLPage("admin.html")
 	} else if strings.Contains(path, "logout") {
 		return utils.GetCachedHTMLPage("logout.html")
+	} else if strings.Contains(path, "download") {
+		return h.generateFileDownloadResponse()
 	}
 
 	// Default to the login page for any other path (like "/" or "/index.html")
@@ -44,6 +45,24 @@ func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 	return utils.GetCachedHTMLPage("login.html")
 }
 
+
+func (h *HTTPHandler) generateFileDownloadResponse() (string,error) {
+	data, err := utils.ReadBinaryFile("pkg/data/secret.png")
+
+	if (err != nil) {
+		log.Printf("Failed to read secret file", err)
+		return "", err
+	}
+
+	encoded := string(data)
+
+	headers := "HTTP/1.1 200 OK\r\n" +
+	"Content-Type: application/octet-stream\r\n" +
+	"Content-Disposition: attachment; filename=\"secret.png\"\r\n" +
+	"Content-Length: " + strconv.Itoa(len(encoded)) + "\r\n\r\n"
+
+	return headers + encoded, nil
+}
 /*
 ################################
 DEFINING HANDLER
