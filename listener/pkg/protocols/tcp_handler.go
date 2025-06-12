@@ -3,7 +3,6 @@ package protocols
 import (
 	"bufio"
 	"bytes"
-	b64 "encoding/base64"
 	"fmt"
 	"log"
 	"math/rand"
@@ -69,18 +68,6 @@ func (h *TCPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 	return nil
 }
 
-func extractFilename(line string) string {
-	segments := strings.Split(line, ";")
-	for _, seg := range segments {
-		seg = strings.TrimSpace(seg)
-		if strings.HasPrefix(seg, "filename=") {
-			filename := strings.TrimPrefix(seg, "filename=")
-			return strings.Trim(filename, `"`)
-		}
-	}
-	return "unknown"
-}
-
 func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 	tcpLayer := packet.Layer(layers.LayerTypeTCP)
 	ipLayer := packet.Layer(layers.LayerTypeIPv4)
@@ -133,58 +120,7 @@ func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 	log.Printf("💾 HttpRequest: %+v", httpRequest)
 	h.httpDbQueue <- httpRequest
 
-	// Check for file upload in POST /upl
-	if req.Method == "POST" && strings.Contains(req.URL.Path, "upl") {
-		contentType := req.Header.Get("Content-Type")
-		if strings.HasPrefix(contentType, "multipart/form-data") {
-			parts := strings.Split(contentType, "boundary=")
-			if len(parts) != 2 {
-				log.Println("⚠️ No multipart boundary found")
-				return
-			}
-			boundary := strings.Trim(parts[1], " \r\n")
-
-			multipartData := bodyString
-			formParts := strings.Split(multipartData, "--"+boundary)
-
-			for _, part := range formParts {
-				if strings.Contains(part, "Content-Disposition: form-data") &&
-					strings.Contains(part, "filename=") {
-					lines := strings.Split(part, "\r\n")
-					if len(lines) < 2 {
-						log.Println("⚠️ Invalid multipart part, not enough lines")
-						continue
-					}
-					filenameLine := lines[1]
-					filename := extractFilename(filenameLine)
-
-					contentType := ""
-					if strings.Contains(part, "Content-Type:") {
-						contentType = strings.Split(part, "Content-Type:")[1]
-						contentType = strings.TrimSpace(strings.Split(contentType, "\r\n")[0])
-					}
-
-					fileStart := strings.Index(part, "\r\n\r\n")
-					if fileStart != -1 {
-						fileData := part[fileStart+4:]
-						fileData = strings.TrimSuffix(fileData, "\r\n")
-						base64Content := b64.StdEncoding.EncodeToString([]byte(fileData))
-
-						upload := models.UploadRequest{
-							Timestamp:     time.Now(),
-							Filename:      filename,
-							ContentBase64: base64Content,
-							ContentType:   contentType,
-							RemoteAddr:    ip.SrcIP.String(),
-							UserAgent:     req.UserAgent(),
-						}
-						log.Printf("📤 Upload captured: %+v", upload)
-						h.uploadQueue <- upload
-					}
-				}
-			}
-		}
-	}
+	
 }
 
 func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {

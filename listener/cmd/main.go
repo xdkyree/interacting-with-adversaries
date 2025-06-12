@@ -83,7 +83,7 @@ func main() {
 			log.Println("SSH packet handler initialized successfully.")
 		}
 		// Initialize the HTTP handler
-		httpHandler = protocols.NewHTTPHandler(httpQueue)
+		httpHandler = protocols.NewHTTPHandler(httpQueue, uploadQueue)
 		if httpHandler == nil {
 			log.Fatalln("Failed to create HTTP handler")
 		} else {
@@ -190,6 +190,8 @@ func sendthread(interfaceName string, packetQueue chan []byte) {
 		log.Printf("Waiting for packet from queue...")
 		packet := <-packetQueue
 		log.Printf("Received packet from queue: %d bytes", len(packet))
+
+		if (len(packet) == 0) {return}
 
 		// Send the packet
 		err = handle.WritePacketData(packet)
