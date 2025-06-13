@@ -6,7 +6,7 @@ import (
 	"log"
 	"net"
 	"os"
-	"io/ioutil"
+
 	"github.com/google/gopacket/layers"
 	"github.com/joho/godotenv"
 )
@@ -74,7 +74,7 @@ func GoDotEnvVariable(key string) string {
 
 // ReadBinaryFile reads a binary file from the specified path and returns its content as a byte slice.
 func ReadBinaryFile(path string) ([]byte, error) {
-	return ioutil.ReadFile(path)
+	return os.ReadFile(path)
 }
 
 // Get the specified cached html page from the cache directory
