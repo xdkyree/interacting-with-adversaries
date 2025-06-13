@@ -44,9 +44,9 @@ const (
 	APIRequestTimeout = 30 * time.Second
 
 	// Base path where pre-created and AI-generated HTML files are stored.
-	ContentStoreBasePath      = "./pkg/cached_html/" // Matches your utils.GetCachedHTMLPage usage
-	AIGeneratedDir            = "ai_generated_raw"   // Store raw HTML content here
-	PrecreatedDir             = ""                   // Assuming GetCachedHTMLPage looks directly in ContentStoreBasePath
+	ContentStoreBasePath      = "/cached_html/" // Matches your utils.GetCachedHTMLPage usage
+	AIGeneratedDir            = "ai_generated/" // Store raw HTML content here
+	PrecreatedDir             = ""              // Assuming GetCachedHTMLPage looks directly in ContentStoreBasePath
 	DefaultCacheTTL           = 15 * time.Minute
 	DefaultPrecreatedHTMLFile = "login.html"   // Your current default
 	Default404HTMLFile        = "404_raw.html" // A pre-created 404 page (just content, not full HTTP response)
@@ -55,7 +55,7 @@ const (
 var (
 	inMemoryCache      = make(map[string]CachedHTTPResponse) // Key: RequestSignature
 	inMemoryCacheMutex = sync.RWMutex{}
-	loc                *time.Location
+	// loc                *time.Location
 
 	// No separate metadata file in this version, directly check for hashed AI files.
 	criticalErrorFallbackContent = []byte("<html><head><title>Server Error</title></head><body><h1>Internal Server Error</h1><p>The server encountered an unexpected condition.</p></body></html>")
@@ -67,11 +67,11 @@ func init() {
 	mkdirs(ContentStoreBasePath) // For pre-created
 	mkdirs(filepath.Join(ContentStoreBasePath, AIGeneratedDir))
 	// Make sure to use the time in the netherlands
-	var err error
-	loc, err = time.LoadLocation("Europe/Amsterdam")
-	if err != nil {
-		log.Fatalf("Failed to load timezone: %v", err)
-	}
+	// var err error
+	// loc, err = time.LoadLocation("Europe/Amsterdam")
+	// if err != nil {
+	// 	log.Fatalf("Failed to load timezone: %v", err)
+	// }
 }
 
 func mkdirs(path string) {
@@ -238,8 +238,8 @@ func decideRoute(req *http.Request) RouteDecision {
 		log.Printf("[RouteDecision] POST to %s", normalizedPath)
 
 		switch normalizedPath {
-		case "/login", "/login.php", "/login.html", "/admin.php", "/admin.html", "/wp-login.php":
-			decision.PrecreatedFile = "login_failed_fake.html"
+		case "/login", "/login.php", "/login.html", "/admin.php", "/admin.html", "/wp-login.php", "/admin":
+			decision.PrecreatedFile = "admin.html"
 		default:
 			decision.UseAI = true
 			decision.AIPrompt = ""

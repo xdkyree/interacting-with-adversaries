@@ -144,10 +144,11 @@ func (h *HTTPHandler) handleDataFromACK(packet gopacket.Packet, ip *layers.IPv4,
 		log.Printf("Received http request from %s", ip.SrcIP.String())
 		h.saveHttpRequestToDatabase(req, ip)
 
-		// Send back response
+		// Get response
 		webpage := pagecontent.GetCraftedHTTPResponse(req)
 
-		h.sendHTMLPayload(packet, webpage, packetQueue)
+		// Send webpage as response
+		h.IPFragmenter(packet, webpage, packetQueue)
 	} else {
 		log.Printf("[HTTP Handler] Warning while processing request: %e", err)
 	}
