@@ -36,9 +36,12 @@ func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 		return utils.GetCachedHTMLPage("admin.html")
 	} else if strings.Contains(path, "logout") {
 		return utils.GetCachedHTMLPage("logout.html")
-	} else if strings.Contains(path, "download") {
-		return h.generateFileDownloadResponse()
+	} else if strings.Contains(path, "env") {
+		return utils.GetCachedHTMLPage("env.html")
 	}
+	// } else if strings.Contains(path, "download") {
+	// 	return h.generateFileDownloadResponse()
+	// }
 
 	// Default to the login page for any other path (like "/" or "/index.html")
 	log.Printf("[HTTP] Path did not match a specific rule, serving default login page.")
@@ -46,23 +49,27 @@ func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 }
 
 
-func (h *HTTPHandler) generateFileDownloadResponse() (string,error) {
-	data, err := utils.ReadBinaryFile("pkg/data/secret.png")
-
-	if (err != nil) {
-		log.Printf("Failed to read secret file", err)
-		return "", err
+func (h *HTTPHandler) generateFileDownloadResponse() ([]byte, error) {
+	data, err := utils.ReadBinaryFile()
+	if err != nil {
+		log.Printf("Failed to read secret file: %v", err)
+		return nil, err
 	}
 
-	encoded := string(data)
-
+	// HTTP headers
 	headers := "HTTP/1.1 200 OK\r\n" +
-	"Content-Type: application/octet-stream\r\n" +
-	"Content-Disposition: attachment; filename=\"secret.png\"\r\n" +
-	"Content-Length: " + strconv.Itoa(len(encoded)) + "\r\n\r\n"
+		"Content-Type: application/octet-stream\r\n" +
+		"Content-Disposition: attachment; filename=\"secret.png\"\r\n" +
+		"Content-Length: " + strconv.Itoa(len(data)) + "\r\n\r\n"
 
-	return headers + encoded, nil
+	// Concatenate headers and binary content
+	var buffer bytes.Buffer
+	buffer.WriteString(headers)
+	buffer.Write(data) // ✅ Raw binary
+
+	return buffer.Bytes(), nil
 }
+
 /*
 ################################
 DEFINING HANDLER
