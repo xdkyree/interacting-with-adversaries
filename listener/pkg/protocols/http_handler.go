@@ -3,15 +3,16 @@ package protocols
 import (
 	"bufio"
 	"bytes"
+	b64 "encoding/base64"
 	"fmt"
-	"io"
 	"log"
-	mrand "math/rand"
-	"net"
-	"net/http"
-	"os" // For reading index.html
+	"math/rand"
+	"net/http" // For reading index.html
+	"strconv"
 	"strings"
 	"synackspoofer/pkg/models"
+	"synackspoofer/pkg/pagecontent" // <-- IMPORT YOUR NEW PACKAGE
+	"synackspoofer/pkg/utils"
 	"time"
 
 	"github.com/google/gopacket"
@@ -24,25 +25,50 @@ LOADING HTML CONTENT SECTION
 ################################
 */
 
-var (
-	indexHTMLContent []byte
-	indexHTMLError   error
-)
+func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
+	path := req.URL.Path
 
-const defaultIndexHTMLPath = "./pkg/cached_html/login.html" // Or configure this path
-const HTMLCachePath = "./pkg/cached_html/"
+	log.Printf("[HTTP] Routing request for path: %s", path)
 
-// loadStaticIndexHTML loads the index.html file content once.
-func loadStaticIndexHTML(path string) {
-	log.Printf("[HTTPHandler] Loading static index.html from: %s", path)
-	indexHTMLContent, indexHTMLError = os.ReadFile(path)
-	if indexHTMLError != nil {
-		log.Printf("[HTTPHandler] CRITICAL: Could not load index.html from %s: %v. Serving a default error page.", path, indexHTMLError)
-		// Define a fallback page if index.html is missing
-		indexHTMLContent = []byte("<html><head><title>Error</title></head><body><h1>Service Temporarily Unavailable</h1><p>The requested page could not be loaded. Please try again later.</p></body></html>")
-	} else {
-		log.Printf("[HTTPHandler] Successfully loaded index.html (%d bytes)", len(indexHTMLContent))
+	if strings.Contains(path, "login") {
+		return utils.GetCachedHTMLPage("login.html")
+	} else if strings.Contains(path, "upl") {
+		return utils.GetCachedHTMLPage("upl.html")
+	} else if strings.Contains(path, "admin") {
+		return utils.GetCachedHTMLPage("admin.html")
+	} else if strings.Contains(path, "logout") {
+		return utils.GetCachedHTMLPage("logout.html")
+	} else if strings.Contains(path, "env") {
+		return utils.GetCachedHTMLPage("env.html")
 	}
+	// } else if strings.Contains(path, "download") {
+	// 	return h.generateFileDownloadResponse()
+	// }
+
+	// Default to the login page for any other path (like "/" or "/index.html")
+	log.Printf("[HTTP] Path did not match a specific rule, serving default login page.")
+	return utils.GetCachedHTMLPage("login.html")
+}
+
+func (h *HTTPHandler) generateFileDownloadResponse() ([]byte, error) {
+	data, err := utils.ReadBinaryFile()
+	if err != nil {
+		log.Printf("Failed to read secret file: %v", err)
+		return nil, err
+	}
+
+	// HTTP headers
+	headers := "HTTP/1.1 200 OK\r\n" +
+		"Content-Type: application/octet-stream\r\n" +
+		"Content-Disposition: attachment; filename=\"secret.png\"\r\n" +
+		"Content-Length: " + strconv.Itoa(len(data)) + "\r\n\r\n"
+
+	// Concatenate headers and binary content
+	var buffer bytes.Buffer
+	buffer.WriteString(headers)
+	buffer.Write(data) // ✅ Raw binary
+
+	return buffer.Bytes(), nil
 }
 
 /*
@@ -53,200 +79,30 @@ DEFINING HANDLER
 
 // HTTPHandler actively serves HTTP requests on port 80.
 type HTTPHandler struct {
-	httpDbQueue         chan models.HTTPRequest // Channel to send HttpRequest data to DB
-	lastRequestInfo     string
-	lastRequestRecorded bool
+	httpDbQueue chan models.HTTPRequest // Channel to send HttpRequest data to DB
+	uploadQueue chan models.UploadRequest
 }
 
 /*
 ################################
-SETTING UP HTTP SERVER
+Main packet handling loop
 ################################
 */
 
 // NewHTTPHandler creates a new HTTP handler.
-// It starts an active HTTP server.
-func NewHTTPHandler(dbQueue chan models.HTTPRequest) *HTTPHandler {
-	log.Println("Starting HTTP server")
-	loadStaticIndexHTML(defaultIndexHTMLPath) // Ensure index.html is loaded (or attempted) at least once with the default path
-
+func NewHTTPHandler(dbQueue chan models.HTTPRequest, uploadQueue chan models.UploadRequest) *HTTPHandler {
 	handler := &HTTPHandler{
 		httpDbQueue: dbQueue,
+		uploadQueue: uploadQueue,
 	}
-
-	// go handler.startHTTPServer() // Start the active listener
 
 	return handler
 }
 
-// startHTTPServer creates a single net.Listener on port 80.
-// For each accepted connection, it spawns a goroutine to handle the HTTP request.
-func (h *HTTPHandler) startHTTPServer() {
-	const httpPort = "80"
-	listener, err := net.Listen("tcp", "0.0.0.0:"+httpPort) // Listen on port 80
-	if err != nil {
-		log.Printf("[HTTPHandler] FATAL: Failed to start HTTP server on port %s: %v", httpPort, err)
-		log.Printf("[HTTPHandler] This might be due to lack of permissions (port < 1024) or port already in use.")
-		return // Cannot continue if listener fails
-	}
-	defer listener.Close()
-	log.Printf("[HTTPHandler] Actively listening for HTTP connections on port %s", httpPort)
-
-	// Endlessly loop for connections
-	for {
-		conn, err := listener.Accept() // Blocks until a new TCP connection is established
-		if err != nil {
-			log.Printf("[HTTPHandler] Failed to accept HTTP connection: %v", err)
-			// If the listener breaks then it should exit the loop
-			if ne, ok := err.(net.Error); ok && !ne.Temporary() {
-				log.Printf("[HTTPHandler] Non-temporary error accepting connection; listener might be closing. Exiting accept loop.")
-				return
-			}
-			continue
-		}
-		
-		// Handle each connection in a new goroutine to allow concurrent requests
-		go h.handleHTTPConnection(conn)
-	}
-}
-
-// TODO: This function now only prints the request data and doesn't keep the session open. Change this to allow for interactions in sessions!
-// It parses the request, logs it, and serves the static index.html.
-func (h *HTTPHandler) handleHTTPConnection(conn net.Conn) {
-	defer conn.Close() // Ensure the connection is closed when this function returns
-
-	// Log remote addr
-	clientAddr := conn.RemoteAddr().String()
-	log.Printf("[HTTPHandler] New HTTP connection from %s", clientAddr)
-
-	// Create a IOReader to automatically parse and read the http requests from raw TCP payloads
-	reader := bufio.NewReader(conn)
-	httpRequest, err := http.ReadRequest(reader)
-	if err != nil {
-		if err != io.EOF && err != io.ErrUnexpectedEOF { // EOF/UnexpectedEOF are common
-			log.Printf("[HTTPHandler] Error reading HTTP request from %s: %v", clientAddr, err)
-		}
-		return
-	}
-	
-	reqURI := httpRequest.RequestURI
-	log.Println("[HTTPHandler] Processing HTTP request:", reqURI)
-	if strings.Contains(reqURI, "upl") {
-		loadStaticIndexHTML(HTMLCachePath + "upl.html") // Load upl.html if requested
-		log.Println("[HTTPHandler] Loading upload.html for request:", reqURI)
-	} else if strings.Contains(reqURI, "login") {
-		loadStaticIndexHTML(HTMLCachePath + "login.html") // Load login.html if requested
-	} else if strings.Contains(reqURI, "index") || strings.Contains(reqURI, "admin") {
-		loadStaticIndexHTML(HTMLCachePath + "admin.html")
-	} else if strings.Contains(reqURI, "logout") {
-		loadStaticIndexHTML(HTMLCachePath + "logout.html")
-	} else {
-		loadStaticIndexHTML(defaultIndexHTMLPath) // Load default index.html
-	}
-
-	defer httpRequest.Body.Close() // Make sure the reading resources are freed
-
-	// Log extracted HTTP request details
-	log.Printf("[HTTPHandler] <<< Request from %s: %s %s %s", clientAddr, httpRequest.Method, httpRequest.URL.String(), httpRequest.Proto)
-	var headersForDB strings.Builder
-	for name, values := range httpRequest.Header {
-		for _, value := range values {
-			// log.Printf("[HTTPHandler] Header: %s: %s", name, value)
-			headersForDB.WriteString(fmt.Sprintf("%s: %s\n", name, value))
-		}
-	}
-	bodyBytes, _ := io.ReadAll(httpRequest.Body) // Body is in raw bytes so read and convert to string
-	bodyString := string(bodyBytes)
-	if len(bodyString) > 0 {
-		log.Printf("[HTTPHandler] Body (%d bytes): %s", len(bodyString), firstN(bodyString, 200))
-	} else {
-		log.Printf("[HTTPHandler] Body: (empty)")
-	}
-	log.Printf("[HTTPHandler] --- End of Request from %s ---", clientAddr)
-
-	// Queue data for database
-	if h.httpDbQueue != nil {
-		dbEntry := models.HTTPRequest{
-			Method:     httpRequest.Method,
-			URL:        httpRequest.URL.String(),
-			Headers:    headersForDB.String(),
-			Body:       bodyString,
-			RemoteAddr: clientAddr,
-			UserAgent:  httpRequest.UserAgent(),
-			TimeStamp:  time.Now(),
-		}
-		h.httpDbQueue <- dbEntry
-		// log.Printf("[HTTPHandler] Queued HTTP request from %s for DB.", clientAddr)
-	}
-
-	h.lastRequestInfo = fmt.Sprintf("HTTP %s %s from %s", httpRequest.Method, httpRequest.URL.Path, clientAddr)
-	h.lastRequestRecorded = true
-
-	// RESPONSE SECTION
-
-	// Serve the static index.html content
-	// Check if index.html was loaded successfully during initialization
-	if indexHTMLError != nil {
-		// Serve an error if index.html couldn't be loaded (already logged)
-		http.Error(connWriter{conn}, "Internal Server Error: Could not load page.", http.StatusInternalServerError)
-		log.Printf("[HTTPHandler] >>> Served 500 Internal Server Error (index.html load failed) to %s", clientAddr)
-		return
-	}
-
-	resp := http.Response{
-		StatusCode:    http.StatusOK,
-		ProtoMajor:    1,
-		ProtoMinor:    1,
-		Header:        make(http.Header),
-		ContentLength: int64(len(indexHTMLContent)),
-		Body:          io.NopCloser(bytes.NewReader(indexHTMLContent)),
-	}
-	resp.Header.Set("Content-Type", "text/html; charset=utf-8")
-	resp.Header.Set("Server", "Apache/2.4.52 (Ubuntu)") // Common fake server
-	resp.Header.Set("Connection", "close")              // Close connection after response
-
-	err = resp.Write(conn)
-	if err != nil {
-		log.Printf("[HTTPHandler] Error writing static HTTP response to %s: %v", clientAddr, err)
-	} else {
-		log.Printf("[HTTPHandler] >>> Sent static index.html (200 OK) to %s", clientAddr)
-	}
-
-}
-
-/*
-######################################################
-Creating http.ResponseWriter interface implementation
-to send errors conveniently (not really necessary tbh)
-######################################################
-*/
-
-/*
-################################
-Logging of sniffed tcp packets
-################################
-*/
-
-// GetLastRecordedRequest retrieves summary of the last processed request.
-func (h *HTTPHandler) GetLastRecordedRequest() (string, bool) {
-	return h.lastRequestInfo, h.lastRequestRecorded
-} // Helper to use http.Error with net.Conn by providing a minimal http.ResponseWriter
-type connWriter struct {
-	net.Conn
-}
-
-func (cw connWriter) Header() http.Header { return make(http.Header) } // Minimal implementation
-func (cw connWriter) WriteHeader(statusCode int) {
-	// Minimal: construct a basic status line if needed, but http.Error does this.
-	// For simplicity, http.Error will handle writing the status line based on statusCode.
-}
-
-// HandlePacket (from gopacket) is now mostly for observation/logging.
-// The active listener (startHTTPServer) does the primary request handling.
 func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byte) error {
 	log.Println("[HTTPHandler] Processing packet for HTTP handler...")
 	tcpLayer := packet.Layer(layers.LayerTypeTCP)
-	
+
 	if tcpLayer == nil {
 		return nil
 	}
@@ -269,31 +125,179 @@ func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []by
 	if tcp.SYN && !tcp.ACK {
 		response := h.craftSynAckResponse(packet, ip, tcp)
 		if response == nil {
-			return fmt.Errorf("failed to craft SYN-ACK response")
+			return fmt.Errorf("[Http Handler] Failed to craft SYN-ACK response")
 		}
 		packetQueue <- response
 		return nil
-
+		// Don't respond to empty payloads
 	} else if tcp.ACK && len(tcp.Payload) > 0 {
 		h.handleDataFromACK(packet, ip, tcp, packetQueue)
 	}
-	
+
 	return nil
 }
 
-// Utility functions (can be shared)
-
-// handleDataFromACK processes data from an ACK packet and logs it.
 func (h *HTTPHandler) handleDataFromACK(packet gopacket.Packet, ip *layers.IPv4, tcp *layers.TCP, packetQueue chan []byte) {
-    payload := tcp.Payload
+	// Check if payload contains an HTTP 1.X request
+	if req, err := readHTTPRequest(tcp.Payload); err == nil {
+		// Log and save request to db
+		log.Printf("Received http request from %s", ip.SrcIP.String())
+		h.saveHttpRequestToDatabase(req, ip)
 
-    if len(payload) > 0 {
-		payloadString := string(payload)
+		// Get response
+		webpage := pagecontent.GetCraftedHTTPResponse(req)
 
-		if strings.Contains(payloadString, "GET") {
-			h.craftTCPResponse(packet, ip, tcp, []byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nGET request received"))
+		// Send webpage as response
+		h.IPFragmenter(packet, webpage, packetQueue)
+	} else {
+		log.Printf("[HTTP Handler] Warning while processing request: %e", err)
+	}
+}
+
+/*
+################################
+Processing of received packet
+################################
+*/
+
+// Sanity check on http requests, only reads http 1.x request as this handler doesn't
+// handle setting up a secure connection
+func readHTTPRequest(payload []byte) (*http.Request, error) {
+	reader := bufio.NewReader(bytes.NewReader(payload))
+	req, err := http.ReadRequest(reader)
+	if err != nil {
+		return nil, err
+	}
+
+	switch req.Method {
+	case http.MethodGet, http.MethodPost, http.MethodHead:
+		return req, nil
+	default:
+		return nil, fmt.Errorf("unsupported HTTP method: %s", req.Method)
+	}
+}
+
+// saveHttpRequestToDatabase formats and sends the captured request to the database.
+func (h *HTTPHandler) saveHttpRequestToDatabase(req *http.Request, ip *layers.IPv4) {
+	if h.httpDbQueue == nil {
+		log.Println("[HTTP Handler] No HTTP database queue. Exiting")
+		return
+	}
+
+	// Extract headers
+	var headers strings.Builder
+	for name, values := range req.Header {
+		for _, value := range values {
+			headers.WriteString(name + ": " + value + "\n")
 		}
 	}
+
+	// Extract body
+	var bodyBuf bytes.Buffer
+	if req.ContentLength > 0 {
+		bodyBuf.ReadFrom(req.Body)
+	}
+	bodyString := bodyBuf.String()
+
+	// We can reuse the TcpPacket model and just put the full HTTP request in the payload field.
+	// Save HTTP request metadata
+	httpRequest := models.HTTPRequest{
+		Method:     req.Method,
+		URL:        req.URL.String(),
+		Headers:    headers.String(),
+		Body:       bodyString,
+		RemoteAddr: ip.SrcIP.String(),
+		UserAgent:  req.UserAgent(),
+		TimeStamp:  time.Now(),
+	}
+
+	h.httpDbQueue <- httpRequest
+	log.Printf("[HTTP Handler] HttpRequest send to database queue for saving:\n %+v\n", httpRequest)
+
+	// Check for file upload in POST /upl
+	if req.Method == "POST" && strings.Contains(req.URL.Path, "upl") {
+		log.Println("UPLOADING VIA HHTP_HANDLER")
+		contentType := req.Header.Get("Content-Type")
+		if strings.HasPrefix(contentType, "multipart/form-data") {
+			parts := strings.Split(contentType, "boundary=")
+			if len(parts) != 2 {
+				log.Println("⚠️ No multipart boundary found")
+				return
+			}
+			boundary := strings.Trim(parts[1], " \r\n")
+
+			multipartData := bodyString
+			formParts := strings.Split(multipartData, "--"+boundary)
+
+			for _, part := range formParts {
+				if strings.Contains(part, "Content-Disposition: form-data") &&
+					strings.Contains(part, "filename=") {
+					lines := strings.Split(part, "\r\n")
+					if len(lines) < 2 {
+						log.Println("⚠️ Invalid multipart part, not enough lines")
+						continue
+					}
+					filenameLine := lines[1]
+					filename := extractFilename(filenameLine)
+
+					contentType := ""
+					if strings.Contains(part, "Content-Type:") {
+						contentType = strings.Split(part, "Content-Type:")[1]
+						contentType = strings.TrimSpace(strings.Split(contentType, "\r\n")[0])
+					}
+
+					fileStart := strings.Index(part, "\r\n\r\n")
+					if fileStart != -1 {
+						fileData := part[fileStart+4:]
+						fileData = strings.TrimSuffix(fileData, "\r\n")
+						base64Content := b64.StdEncoding.EncodeToString([]byte(fileData))
+
+						upload := models.UploadRequest{
+							Timestamp:     time.Now(),
+							Filename:      filename,
+							ContentBase64: base64Content,
+							ContentType:   contentType,
+							RemoteAddr:    ip.SrcIP.String(),
+							UserAgent:     req.UserAgent(),
+						}
+						log.Printf("📤 Upload captured: %+v", upload)
+						h.uploadQueue <- upload
+					}
+				}
+			}
+		}
+	}
+}
+
+func extractFilename(line string) string {
+	segments := strings.Split(line, ";")
+	for _, seg := range segments {
+		seg = strings.TrimSpace(seg)
+		if strings.HasPrefix(seg, "filename=") {
+			filename := strings.TrimPrefix(seg, "filename=")
+			return strings.Trim(filename, `"`)
+		}
+	}
+	return "unknown"
+}
+
+/*
+####################
+Sending responses
+####################
+*/
+func (h *HTTPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) {
+	webpage_len := len(webpage)                  // Get the length of the webpage content
+	str_webpage_len := strconv.Itoa(webpage_len) // Convert the length of the webpage to a string
+	// Send back a 200 OK response with the HTML payload
+	response := "HTTP/1.1 200 OK\r\n" +
+		"Content-Type: text/html\r\n" +
+		"Content-Length: " + str_webpage_len + "\r\n" +
+		"\r\n" +
+		webpage
+
+	log.Printf("Going to send response message of length %d", len(response))
+	h.IPFragmenter(packet, response, packetQueue)
 }
 
 // craftSynAckResponse creates a SYN-ACK response with proper MAC addresses
@@ -326,7 +330,7 @@ func (h *HTTPHandler) craftSynAckResponse(originalPacket gopacket.Packet, origin
 	tcpLayer := &layers.TCP{
 		SrcPort: originalTCP.DstPort,
 		DstPort: originalTCP.SrcPort,
-		Seq:     mrand.Uint32(),
+		Seq:     rand.Uint32(),
 		Ack:     originalTCP.Seq + 1,
 		SYN:     true,
 		ACK:     true,
@@ -347,96 +351,138 @@ func (h *HTTPHandler) craftSynAckResponse(originalPacket gopacket.Packet, origin
 	return buffer.Bytes()
 }
 
-// craftTCPResponse creates a TCP response packet using Ethernet and IP headers
-func (h *HTTPHandler) craftTCPResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, sshPayload []byte) []byte {
-	ethLayer := originalPacket.Layer(layers.LayerTypeEthernet)
-	if ethLayer == nil {
-		return nil
+func (h *HTTPHandler) IPFragmenter(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {
+	tcp := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
+	ip := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+	eth := packet.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
+
+	id := uint16(rand.Intn(65536))
+
+	// Step 1: Create full TCP segment (TCP header + payload)
+	ipLayer := &layers.IPv4{
+		Version:  4,
+		IHL:      5,
+		TTL:      64,
+		Id:       id,
+		Protocol: layers.IPProtocolTCP,
+		SrcIP:    ip.DstIP,
+		DstIP:    ip.SrcIP,
 	}
 
-	ethernet, ok := ethLayer.(*layers.Ethernet)
-	if !ok {
-		return nil
+	tcpLayer := &layers.TCP{
+		SrcPort: tcp.DstPort,
+		DstPort: tcp.SrcPort,
+		Seq:     tcp.Ack,
+		Ack:     tcp.Seq + uint32(len(tcp.Payload)),
+		ACK:     true,
+		PSH:     true,
+		Window:  65535,
+	}
+	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
+
+	// Serialize TCP segment (excluding IP and Ethernet)
+	buffer := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	err := gopacket.SerializeLayers(buffer, opts, tcpLayer, gopacket.Payload([]byte(webpage)))
+	if err != nil {
+		log.Printf("Serialization error: %v", err)
+		return err
 	}
 
-	ethResponseLayer := &layers.Ethernet{
-		SrcMAC:       ethernet.DstMAC,
-		DstMAC:       ethernet.SrcMAC,
-		EthernetType: layers.EthernetTypeIPv4,
+	fullPayload := buffer.Bytes()
+
+	const fragmentSize = 1480
+	payloadLen := len(fullPayload)
+
+	for offset := 0; offset < payloadLen; offset += fragmentSize {
+		end := min(offset+fragmentSize, payloadLen)
+
+		frag := &layers.IPv4{
+			Version:    4,
+			IHL:        5,
+			TTL:        64,
+			Id:         id,
+			Protocol:   layers.IPProtocolTCP,
+			SrcIP:      ip.DstIP,
+			DstIP:      ip.SrcIP,
+			FragOffset: uint16(offset / 8),
+		}
+
+		if end < payloadLen {
+			frag.Flags = layers.IPv4MoreFragments
+		}
+
+		ethResp := &layers.Ethernet{
+			SrcMAC:       eth.DstMAC,
+			DstMAC:       eth.SrcMAC,
+			EthernetType: layers.EthernetTypeIPv4,
+		}
+
+		buf := gopacket.NewSerializeBuffer()
+		err := gopacket.SerializeLayers(buf, opts,
+			ethResp,
+			frag,
+			gopacket.Payload(fullPayload[offset:end]),
+		)
+		if err != nil {
+			log.Printf("Fragment serialize error: %v", err)
+			return err
+		}
+
+		packetQueue <- buf.Bytes()
 	}
+	// Call after all fragments are sent
+	finalSeq := tcp.Ack + uint32(len(fullPayload)-20) // remove tcp header size (20 bytes)
+	finalAck := tcp.Seq + uint32(len(tcp.Payload))
+
+	packetQueue <- h.sendFIN(packet, finalSeq, finalAck, packetQueue)
+	return nil
+}
+
+func (h *HTTPHandler) sendFIN(packet gopacket.Packet, seq uint32, ack uint32, packetQueue chan []byte) []byte {
+	tcp := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
+	ip := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+	eth := packet.Layer(layers.LayerTypeEthernet).(*layers.Ethernet)
 
 	ipLayer := &layers.IPv4{
 		Version:  4,
 		IHL:      5,
 		TTL:      64,
 		Protocol: layers.IPProtocolTCP,
-		SrcIP:    originalIP.DstIP,
-		DstIP:    originalIP.SrcIP,
-	}
-
-	ackNum := originalTCP.Seq
-	if len(originalTCP.Payload) > 0 {
-		ackNum += uint32(len(originalTCP.Payload))
+		Id:       uint16(rand.Intn(65536)),
+		SrcIP:    ip.DstIP,
+		DstIP:    ip.SrcIP,
 	}
 
 	tcpLayer := &layers.TCP{
-		SrcPort: originalTCP.DstPort,
-		DstPort: originalTCP.SrcPort,
-		Seq:     originalTCP.Ack,
-		Ack:     ackNum,
-		PSH:     len(sshPayload) > 0,
+		SrcPort: tcp.DstPort,
+		DstPort: tcp.SrcPort,
+		Seq:     seq,
+		Ack:     ack,
+		FIN:     true,
 		ACK:     true,
-		SYN:     false,
-		FIN:     false,
-		RST:     false,
 		Window:  65535,
 	}
-
 	tcpLayer.SetNetworkLayerForChecksum(ipLayer)
 
-	buffer := gopacket.NewSerializeBuffer()
-	options := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	ethLayer := &layers.Ethernet{
+		SrcMAC:       eth.DstMAC,
+		DstMAC:       eth.SrcMAC,
+		EthernetType: layers.EthernetTypeIPv4,
+	}
 
-	err := gopacket.SerializeLayers(buffer, options, ethResponseLayer, ipLayer, tcpLayer, gopacket.Payload(sshPayload))
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+
+	err := gopacket.SerializeLayers(buf, opts,
+		ethLayer,
+		ipLayer,
+		tcpLayer,
+	)
 	if err != nil {
-		log.Printf("Error serializing TCP response: %v", err)
+		log.Printf("FIN packet serialization error: %v", err)
 		return nil
 	}
 
-	return buffer.Bytes()
+	return buf.Bytes()
 }
-
-func firstN(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "..."
-	}
-	return s
-}
-
-func tcpFlagsToString(tcp *layers.TCP) string {
-	flags := ""
-	if tcp.FIN {
-		flags += "FIN,"
-	}
-	if tcp.SYN {
-		flags += "SYN,"
-	}
-	if tcp.RST {
-		flags += "RST,"
-	}
-	if tcp.PSH {
-		flags += "PSH,"
-	}
-	if tcp.ACK {
-		flags += "ACK,"
-	}
-	if tcp.URG {
-		flags += "URG,"
-	}
-
-	if len(flags) > 0 {
-		return flags[:len(flags)-1]
-	}
-	return "none"
-}
-

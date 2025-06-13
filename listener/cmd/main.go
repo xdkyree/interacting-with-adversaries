@@ -83,7 +83,7 @@ func main() {
 			log.Println("SSH packet handler initialized successfully.")
 		}
 		// Initialize the HTTP handler
-		httpHandler = protocols.NewHTTPHandler(httpQueue)
+		httpHandler = protocols.NewHTTPHandler(httpQueue, uploadQueue)
 		if httpHandler == nil {
 			log.Fatalln("Failed to create HTTP handler")
 		} else {
@@ -94,13 +94,7 @@ func main() {
 			log.Panic("Please provide a subnet to spoof...")
 		}
 
-		
-		tcpHandler := protocols.NewTCPHandler(httpQueue, uploadQueue)
-		if tcpHandler == nil {
-			log.Fatalln("Failed to create TCP handler")
-		} else {
-			log.Println("Succesfully created TCP handler")
-		}
+		tcpHandler := protocols.NewTCPHandler()
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
@@ -135,19 +129,29 @@ func main() {
 					// Determine which handler should process this packet
 					handled := false
 
-					// Check if it's an SSH packet first (port 22)
+					// Check if it's TCP traffic and handle SSH (port 22) or HTTP (port 80)
 					if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
-						if tcp, ok := tcpLayer.(*layers.TCP); ok && tcp.DstPort == 22 {
-							// This is SSH traffic - let SSH handler handle it exclusively
-							if sshHandler != nil {
-								if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
-									log.Printf("Error handling SSH packet: %v", err)
+						if tcp, ok := tcpLayer.(*layers.TCP); ok {
+							switch tcp.DstPort {
+							case 22:
+								if sshHandler != nil {
+									if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+										log.Printf("[Main Loop] Error handling SSH packet: %v", err)
+									}
+									handled = true
 								}
-								handled = true
+							case 80:
+								if httpHandler != nil {
+									if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+										log.Printf("[Main Loop] Error handling HTTP packet: %v", err)
+									}
+									handled = true
+								}
 							}
 						}
-					} 
-										
+					}
+
+					// If not handled by SSH handler, use TCP handler
 					if !handled {
 						if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
 							log.Printf("Error handling TCP packet by handler: %v", err)
@@ -181,6 +185,10 @@ func sendthread(interfaceName string, packetQueue chan []byte) {
 		log.Printf("Waiting for packet from queue...")
 		packet := <-packetQueue
 		log.Printf("Received packet from queue: %d bytes", len(packet))
+
+		if len(packet) == 0 {
+			return
+		}
 
 		// Send the packet
 		err = handle.WritePacketData(packet)
