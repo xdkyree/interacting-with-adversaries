@@ -3,16 +3,18 @@ package protocols
 import (
 	"bufio"
 	"bytes"
+	b64 "encoding/base64"
 	"fmt"
 	"log"
-	b64 "encoding/base64"
 	"math/rand"
 	"net/http" // For reading index.html
 	"strconv"
 	"strings"
 	"synackspoofer/pkg/models"
+	"synackspoofer/pkg/pagecontent" // <-- IMPORT YOUR NEW PACKAGE
 	"synackspoofer/pkg/utils"
 	"time"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
@@ -47,7 +49,6 @@ func (h *HTTPHandler) selectHtmlForResponse(req *http.Request) (string, error) {
 	log.Printf("[HTTP] Path did not match a specific rule, serving default login page.")
 	return utils.GetCachedHTMLPage("login.html")
 }
-
 
 func (h *HTTPHandler) generateFileDownloadResponse() ([]byte, error) {
 	data, err := utils.ReadBinaryFile()
@@ -144,11 +145,8 @@ func (h *HTTPHandler) handleDataFromACK(packet gopacket.Packet, ip *layers.IPv4,
 		h.saveHttpRequestToDatabase(req, ip)
 
 		// Send back response
-		// TODO: Replace with flushed out caching system
-		webpage, err := h.selectHtmlForResponse(req)
-		if err != nil {
-			log.Println("[HTTP Handler] Error handling data")
-		}
+		webpage := pagecontent.GetCraftedHTTPResponse(req)
+
 		h.sendHTMLPayload(packet, webpage, packetQueue)
 	} else {
 		log.Printf("[HTTP Handler] Warning while processing request: %e", err)

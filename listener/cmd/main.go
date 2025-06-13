@@ -94,12 +94,7 @@ func main() {
 			log.Panic("Please provide a subnet to spoof...")
 		}
 
-		tcpHandler := protocols.NewTCPHandler(httpQueue, uploadQueue)
-		if tcpHandler == nil {
-			log.Fatalln("Failed to create TCP handler")
-		} else {
-			log.Println("Succesfully created TCP handler")
-		}
+		tcpHandler := protocols.NewTCPHandler()
 
 		// Open the network interface for packet capture
 		handle, err := pcap.OpenLive(interfaceName, MaxPacketSize, true, pcap.BlockForever)
