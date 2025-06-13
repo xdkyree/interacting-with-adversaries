@@ -1,8 +1,10 @@
 package pagecontent
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -35,6 +37,12 @@ type RouteDecision struct {
 // --- Constants and Globals ---
 
 const (
+	// OpenAI constants used for dynamically generating HTML responses
+	OpenAIAPIKey      = "REDACTED_OPENAI_API_KEY"
+	OpenAIAPIURL      = "https://api.openai.com/v1/chat/completions"
+	OpenAIModel       = "gpt-3.5-turbo"
+	APIRequestTimeout = 30 * time.Second
+
 	// Base path where pre-created and AI-generated HTML files are stored.
 	ContentStoreBasePath      = "./pkg/cached_html/" // Matches your utils.GetCachedHTMLPage usage
 	AIGeneratedDir            = "ai_generated_raw"   // Store raw HTML content here
@@ -74,16 +82,75 @@ func mkdirs(path string) {
 
 // --- AI Generation Placeholder & File Saving ---
 
-// aiGenerateHTML simulates your AI function.
-// IMPORTANT: This should return ONLY the HTML body content as []byte.
-// The HTTP headers will be constructed separately.
+// Query OpenAI for dynamic HTML page creation
 func AiGenerateHTMLBody(prompt string, originalRequest *http.Request) ([]byte, error) {
-	log.Printf("[PageContent-AI] Generating HTML body for prompt: '%s', Path: %s", prompt, originalRequest.URL.Path)
-	// Simulate AI based on request details
-	time.Sleep(20 * time.Millisecond)
-	htmlBody := fmt.Sprintf("<h1>AI Generated for: %s %s</h1><p>Prompt: %s</p><p>User-Agent: %s</p>",
-		originalRequest.Method, originalRequest.URL.Path, prompt, originalRequest.UserAgent())
-	return []byte(htmlBody), nil
+	log.Printf("[PageContent-AI] Sending real API request for prompt: '%s'", prompt)
+
+	if OpenAIAPIKey == "" {
+		log.Println("[PageContent-AI] CRITICAL: OpenAI API key is missing.")
+		return nil, fmt.Errorf("OpenAI API key is not configured")
+	}
+
+	// 1. Construct the JSON request body for the OpenAI API
+	requestData := map[string]interface{}{
+		"model": OpenAIModel,
+		"messages": []map[string]string{
+			{"role": "user", "content": prompt},
+		},
+	}
+	requestBody, err := json.Marshal(requestData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal OpenAI request body: %w", err)
+	}
+
+	// 2. Create the HTTP request object
+	req, err := http.NewRequest("POST", OpenAIAPIURL, bytes.NewBuffer(requestBody))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create OpenAI request object: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+OpenAIAPIKey)
+
+	// 3. Execute the request with a timeout
+	client := &http.Client{Timeout: APIRequestTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request to OpenAI API: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// 4. Handle non-successful responses from the API
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("OpenAI API returned non-200 status: %s, details: %s", resp.Status, string(bodyBytes))
+	}
+
+	// 5. Parse the JSON response to extract the content
+	var result map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode OpenAI JSON response: %w", err)
+	}
+
+	// Safely drill down into the nested structure
+	choices, ok := result["choices"].([]interface{})
+	if !ok || len(choices) == 0 {
+		return nil, fmt.Errorf("invalid or empty 'choices' field in OpenAI response: %+v", result)
+	}
+	firstChoice, ok := choices[0].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("choice item is not a valid map")
+	}
+	message, ok := firstChoice["message"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("message item is not a valid map")
+	}
+	content, ok := message["content"].(string)
+	if !ok {
+		return nil, fmt.Errorf("content is not a valid string")
+	}
+
+	log.Printf("[PageContent-AI] Successfully received and parsed response from OpenAI.")
+	return []byte(content), nil
 }
 
 // Generates a filename for AI content based on the request signature.
@@ -160,7 +227,12 @@ func decideRoute(req *http.Request) RouteDecision {
 			decision.PrecreatedFile = "logout.html"
 		default:
 			decision.UseAI = true
-			decision.AIPrompt = fmt.Sprintf("a plausible HTML webpage body for a GET request to '%s'", req.URL.Path)
+			decision.AIPrompt = fmt.Sprintf(
+				"You are a professional web server responding to an HTTP GET request to '%s'. "+
+					"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> and embedded CSS styling. "+
+					"The page should match the typical content for this URL and method that a bot or attacker would expect, this includes basic forms if necessary. Do not include any disclaimers — output only the raw HTML.",
+				req.URL.Path,
+			)
 		}
 	case http.MethodPost:
 		log.Printf("[RouteDecision] POST to %s", normalizedPath)
@@ -170,7 +242,7 @@ func decideRoute(req *http.Request) RouteDecision {
 			decision.PrecreatedFile = "login_failed_fake.html"
 		default:
 			decision.UseAI = true
-			decision.AIPrompt = fmt.Sprintf("a plausible HTML response for POST to '%s'", req.URL.Path)
+			decision.AIPrompt = ""
 		}
 
 	default:
@@ -186,13 +258,21 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 	var content []byte
 	status := decision.StatusCode
 
+	// Generate html with AI
 	if decision.UseAI {
 		if req.Method == http.MethodPost {
 			bodyBytes, err := io.ReadAll(req.Body)
 			if err == nil {
 				// Update the prompt with the body content
 				bodySample := firstNBytes(string(bodyBytes), 50)
-				decision.AIPrompt = fmt.Sprintf("%s with body starting: %s", decision.AIPrompt, bodySample)
+				decision.AIPrompt = fmt.Sprintf(
+					"You are a professional web server responding to an HTTP POST request to '%s' "+
+						"with the following body: '%s'. "+
+						"Generate a realistic HTML5 page (with DOCTYPE, head, title, embedded CSS) "+
+						"matching what a real server would return. No disclaimers.",
+					req.URL.Path,
+					bodySample, // already in your code
+				)
 			}
 		}
 		aiBody, err := AiGenerateHTMLBody(decision.AIPrompt, req)
@@ -210,6 +290,7 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 				log.Printf("[Resolver] AI-generated HTML saved: %s", aiPath)
 			}
 		}
+		// Get previously created file for common requests
 	} else if decision.PrecreatedFile != "" {
 		prePath := filepath.Join(ContentStoreBasePath, PrecreatedDir, decision.PrecreatedFile)
 		body, err := os.ReadFile(prePath)
@@ -221,6 +302,7 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 		}
 	}
 
+	// Last fallback
 	if content == nil {
 		log.Printf("[Resolver] CRITICAL fallback for %s", requestSignature)
 		content = criticalErrorFallbackContent
