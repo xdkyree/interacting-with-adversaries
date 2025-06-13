@@ -120,7 +120,6 @@ func (h *TCPHandler) saveToDB(packet gopacket.Packet) {
 	log.Printf("💾 HttpRequest: %+v", httpRequest)
 	h.httpDbQueue <- httpRequest
 
-	
 }
 
 func (h *TCPHandler) sendHTMLPayload(packet gopacket.Packet, webpage string, packetQueue chan []byte) error {

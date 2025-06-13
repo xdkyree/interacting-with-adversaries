@@ -73,7 +73,10 @@ func GoDotEnvVariable(key string) string {
 }
 
 // ReadBinaryFile reads a binary file from the specified path and returns its content as a byte slice.
-func ReadBinaryFile(path string) ([]byte, error) {
+func ReadBinaryFile() ([]byte, error) {
+
+	path := "/data/secret.png"
+
 	return os.ReadFile(path)
 }
 

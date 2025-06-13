@@ -191,7 +191,9 @@ func sendthread(interfaceName string, packetQueue chan []byte) {
 		packet := <-packetQueue
 		log.Printf("Received packet from queue: %d bytes", len(packet))
 
-		if (len(packet) == 0) {return}
+		if len(packet) == 0 {
+			return
+		}
 
 		// Send the packet
 		err = handle.WritePacketData(packet)
