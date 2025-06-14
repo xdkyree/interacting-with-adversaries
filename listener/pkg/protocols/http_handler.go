@@ -131,7 +131,16 @@ func (h *HTTPHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []by
 		return nil
 		// Don't respond to empty payloads
 	} else if tcp.ACK && len(tcp.Payload) > 0 {
-		h.handleDataFromACK(packet, ip, tcp, packetQueue)
+		// Reading from disk and making an API call are bottle_necks so launch handling the packet as a go routine
+		go func(pkt gopacket.Packet, innerIP *layers.IPv4, innerTCP *layers.TCP, pq chan []byte) {
+			// Try to gracefully handle and log errors from the goroutine, should any come up
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[PANIC] Recovered in handleDataFromACK goroutine: %v", r)
+				}
+			}()
+			h.handleDataFromACK(pkt, innerIP, innerTCP, pq)
+		}(packet, ip, tcp, packetQueue) // Pass copies/values of what's needed
 	}
 
 	return nil
