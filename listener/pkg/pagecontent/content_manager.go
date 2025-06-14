@@ -63,6 +63,10 @@ var (
 	inMemoryCache      = make(map[string]CachedHTTPResponse)
 	inMemoryCacheMutex = sync.RWMutex{}
 
+	// Locking structure for writing to files
+	fileWriteLocks      = make(map[string]*sync.Mutex)
+	fileWriteLocksMutex = sync.Mutex{}
+
 	// Used for random eviction
 	rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 
@@ -409,6 +413,9 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 			content = aiBody
 			aiPath := getAIGeneratedFilePath(requestSignature)
 
+			// Ensure correct behaviour on file read/write concurrency
+			lock := getFileLock(aiPath)
+			lock.Lock()
 			// Write file content to ai path
 			if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
 				// Error
@@ -417,6 +424,7 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 				// Success
 				log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
 			}
+			lock.Unlock()
 		}
 		// Get previously created file for common requests
 	} else if decision.PrecreatedFile != "" {
@@ -518,4 +526,16 @@ func firstNBytes(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+func getFileLock(aiFilePath string) *sync.Mutex {
+	fileWriteLocksMutex.Lock()
+	defer fileWriteLocksMutex.Unlock()
+
+	// Make sure that the lock for that file is present
+	if _, found := fileWriteLocks[aiFilePath]; !found {
+		fileWriteLocks[aiFilePath] = &sync.Mutex{}
+	}
+
+	return fileWriteLocks[aiFilePath]
 }
