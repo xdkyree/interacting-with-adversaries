@@ -175,8 +175,10 @@ func GetCraftedHTTPResponse(req *http.Request) string {
 	// Build the response as a string
 	rawResponse := buildRawHTTPResponse(htmlBody, statusCode)
 
-	// Update the cache
-	cacheResponse(signature, rawResponse)
+	// Update the cache, only on succesfull retrieval/generating of HTML
+	if statusCode != http.StatusInternalServerError {
+		cacheResponse(signature, rawResponse)
+	}
 
 	return rawResponse
 }
@@ -204,46 +206,87 @@ func getCachedResponse(signature string) string {
 	return ""
 }
 
+// handleGetRequest determines the routing outcome for GET requests.
+func handleGetRequest(normalizedPath string, req *http.Request) RouteDecision {
+	decision := RouteDecision{StatusCode: http.StatusOK}
+
+	switch {
+	case isPathMatch(normalizedPath, loginPathPatterns):
+		decision.PrecreatedFile = "login.html" // Your standard login form
+	case isPathMatch(normalizedPath, adminPathPatterns):
+		decision.PrecreatedFile = "admin.html" // Your standard admin login form
+	case isPathMatch(normalizedPath, uploadPathPatterns):
+		decision.PrecreatedFile = "upl.html" // Your standard upload form
+	case isPathMatch(normalizedPath, logoutPathPatterns):
+		decision.PrecreatedFile = "logout.html" // A page confirming logout or redirecting
+	case isPathMatch(normalizedPath, environmentFilePatterns):
+		decision.PrecreatedFile = "env.html"
+	default:
+		decision.UseAI = true
+		decision.AIPrompt = fmt.Sprintf(
+			"You are a professional web server responding to an HTTP GET request to '%s'. "+
+				"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> (including a <title> derived from the path) and relevant content within <body> with embedded CSS styling for a professional look. "+
+				"The page layout and its content should match the typical content for this URL and method that a bot or attacker would expect (e.g., a blog post, product page, company info, or a specific utility if the path suggests it). Avoid creatin placeholder pages. Do not include any disclaimers, apologies, or notes about being an AI — output only the raw HTML starting with <!DOCTYPE html>.",
+			req.URL.Path, // Use original path for AI prompt for more context
+		)
+	}
+	return decision
+}
+
+// handlePostRequest determines the routing outcome for POST requests.
+func handlePostRequest(normalizedPath string, req *http.Request, requestBodyString string) RouteDecision {
+	decision := RouteDecision{StatusCode: http.StatusOK}
+	log.Printf("[RouteDecision-POST] Path: %s, Body sample: %s", normalizedPath, firstNBytes(requestBodyString, 100))
+
+	switch {
+	case isPathMatch(normalizedPath, loginPathPatterns), isPathMatch(normalizedPath, adminPathPatterns):
+		decision.PrecreatedFile = "admin.html" // Or a more generic "action_processed.html"
+	case isPathMatch(normalizedPath, uploadPathPatterns):
+		decision.PrecreatedFile = "upl.html" // "Upload received, processing..."
+	// Add more specific POST handling here
+	default:
+		// For unhandled POST paths, either an error or AI attempts a generic POST response
+		decision.UseAI = true
+		decision.AIPrompt = fmt.Sprintf(
+			"You are a professional web server responding to an HTTP POST request to '%s' "+
+				"with the following body (first 100 chars): '%s'. "+
+				"Generate a realistic HTML5 page (with DOCTYPE, head, title, embedded CSS) "+
+				"that a real server would return in this scenario (e.g., a confirmation of data submission, an error message if the action is unknown, or updated content). No disclaimers, only raw HTML.",
+			req.URL.Path,
+			firstNBytes(requestBodyString, 100),
+		)
+	}
+	return decision
+}
+
 func decideRoute(req *http.Request) RouteDecision {
 	normalizedPath := strings.TrimSuffix(req.URL.Path, "/")
 	if normalizedPath == "" {
 		normalizedPath = "/"
 	}
 
-	decision := RouteDecision{
-		StatusCode: http.StatusOK,
-	}
+	// Note that default for booleans is false, meaning by default no AI will be used
+	var decision RouteDecision
 
 	switch req.Method {
 	case http.MethodGet:
-		switch normalizedPath {
-		case "/", "/index.html", "/index.php", "/index", "/login", "/login.php", "/login.html":
-			decision.PrecreatedFile = "login.html"
-		case "/admin", "/admin.php", "/admin.html", "/administrator", "/wp-admin":
-			decision.PrecreatedFile = "admin.html"
-		case "/upl", "/upl.html", "/upload":
-			decision.PrecreatedFile = "upl.html"
-		case "/logout", "/logout.php", "/logout.html":
-			decision.PrecreatedFile = "logout.html"
-		default:
-			decision.UseAI = true
-			decision.AIPrompt = fmt.Sprintf(
-				"You are a professional web server responding to an HTTP GET request to '%s'. "+
-					"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> and embedded CSS styling. "+
-					"The page should match the typical content for this URL and method that a bot or attacker would expect, this includes basic forms if necessary. Do not include any disclaimers — output only the raw HTML.",
-				req.URL.Path,
-			)
-		}
+		decision = handleGetRequest(normalizedPath, req)
 	case http.MethodPost:
-		log.Printf("[RouteDecision] POST to %s", normalizedPath)
-
-		switch normalizedPath {
-		case "/login", "/login.php", "/login.html", "/admin.php", "/admin.html", "/wp-login.php", "/admin":
-			decision.PrecreatedFile = "admin.html"
-		default:
-			decision.UseAI = true
-			decision.AIPrompt = ""
+		// Read request body once, if present, as it might be needed by method handlers (like POST)
+		// and can only be read once from req.Body directly.
+		var requestBodyString string
+		if req.Body != nil && req.Body != http.NoBody {
+			bodyBytes, err := io.ReadAll(req.Body)
+			if err == nil {
+				requestBodyString = string(bodyBytes)
+				// Restore the body so it can be read again if other parts of your system need the original req.Body
+				// (e.g., your HTTPHandler's database logging function).
+				req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+			} else {
+				log.Printf("[RouteDecision] Error reading request body for %s %s: %v", req.Method, normalizedPath, err)
+			}
 		}
+		decision = handlePostRequest(normalizedPath, req, requestBodyString)
 
 	default:
 		decision.PrecreatedFile = Default404HTMLFile
@@ -253,13 +296,14 @@ func decideRoute(req *http.Request) RouteDecision {
 	return decision
 }
 
-// --- 2) Resolve content: runs AI or loads file based on decision ---
+// Function to resolve the content of the HTML body and the status code
 func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.Request) ([]byte, int) {
 	var content []byte
 	status := decision.StatusCode
 
 	// Generate html with AI
 	if decision.UseAI {
+		// Supply the prompt with a part of the requets body if POST request
 		if req.Method == http.MethodPost {
 			bodyBytes, err := io.ReadAll(req.Body)
 			if err == nil {
@@ -275,19 +319,29 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 				)
 			}
 		}
+		// Get the body content as a string
 		aiBody, err := AiGenerateHTMLBody(decision.AIPrompt, req)
+
+		// Error Check
 		if err != nil {
-			log.Printf("[Resolver] AI generation failed: %v", err)
+			log.Printf("[HTML Resolver] AI generation failed for request signature %s: %v", requestSignature, err)
+			// Set status to internatl server error so it isn't cached
 			status = http.StatusInternalServerError
 			// fallback to default 404 or error page
 			content, _ = os.ReadFile(filepath.Join(ContentStoreBasePath, PrecreatedDir, Default404HTMLFile))
 		} else {
+			// Success generating the HTML body, now save it
+			log.Printf("[HTML Resolver] AI generation succeeded for request swignature %s: %v", requestSignature, err)
 			content = aiBody
 			aiPath := getAIGeneratedFilePath(requestSignature)
+
+			// Write file content to ai path
 			if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
-				log.Printf("[Resolver] Failed to persist AI file: %v", writeErr)
+				// Error
+				log.Printf("[HTML Resolver] Failed to persist AI file %v for signature %s", writeErr, requestSignature)
 			} else {
-				log.Printf("[Resolver] AI-generated HTML saved: %s", aiPath)
+				// Success
+				log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
 			}
 		}
 		// Get previously created file for common requests
@@ -295,9 +349,11 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 		prePath := filepath.Join(ContentStoreBasePath, PrecreatedDir, decision.PrecreatedFile)
 		body, err := os.ReadFile(prePath)
 		if err != nil {
+			// Error retrieving file
 			log.Printf("[Resolver] Error reading %s: %v. Falling back.", prePath, err)
 			content, _ = os.ReadFile(filepath.Join(ContentStoreBasePath, PrecreatedDir, DefaultPrecreatedHTMLFile))
 		} else {
+			// Success
 			content = body
 		}
 	}
@@ -306,9 +362,7 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 	if content == nil {
 		log.Printf("[Resolver] CRITICAL fallback for %s", requestSignature)
 		content = criticalErrorFallbackContent
-		if status == http.StatusOK {
-			status = http.StatusInternalServerError
-		}
+		status = http.StatusInternalServerError // To make sure it isn't cached
 	}
 
 	return content, status
@@ -323,9 +377,10 @@ func routeRequestAndServe(req *http.Request, requestSignature string) ([]byte, i
 
 // Check precreated files or serve AI generated files
 func getHTMLBodyAndStatus(req *http.Request, signature string) ([]byte, int) {
-	// Try AI-generated file first
+	// Try previously AI-generated files first
 	aiFilePath := getAIGeneratedFilePath(signature)
 	if content, err := os.ReadFile(aiFilePath); err == nil {
+		// Succes
 		log.Printf("[PageContent] DISK HIT: %s", aiFilePath)
 		return content, http.StatusOK
 	}
