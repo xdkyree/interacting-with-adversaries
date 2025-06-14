@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,21 +42,29 @@ const (
 	OpenAIAPIKey      = "REDACTED_OPENAI_API_KEY"
 	OpenAIAPIURL      = "https://api.openai.com/v1/chat/completions"
 	OpenAIModel       = "gpt-3.5-turbo"
-	APIRequestTimeout = 30 * time.Second
+	APIRequestTimeout = 45 * time.Second
 
 	// Base path where pre-created and AI-generated HTML files are stored.
 	ContentStoreBasePath      = "/cached_html/" // Matches your utils.GetCachedHTMLPage usage
 	AIGeneratedDir            = "ai_generated/" // Store raw HTML content here
 	PrecreatedDir             = ""              // Assuming GetCachedHTMLPage looks directly in ContentStoreBasePath
-	DefaultCacheTTL           = 15 * time.Minute
-	DefaultPrecreatedHTMLFile = "login.html"   // Your current default
-	Default404HTMLFile        = "404_raw.html" // A pre-created 404 page (just content, not full HTTP response)
+	DefaultPrecreatedHTMLFile = "login.html"    // Your current default
+	Default404HTMLFile        = "404_raw.html"  // A pre-created 404 page (just content, not full HTTP response)
+
+	// Cache variables
+	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
+	CacheEntryLimit           = 10000
+	CacheCleanupInterval      = 5 * time.Minute  // How often to run periodic cleanup
+	CacheStaleEntryCleanupAge = 25 * time.Minute // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
 
 var (
-	inMemoryCache      = make(map[string]CachedHTTPResponse) // Key: RequestSignature
+	// Key for the cache is the request signature
+	inMemoryCache      = make(map[string]CachedHTTPResponse)
 	inMemoryCacheMutex = sync.RWMutex{}
-	// loc                *time.Location
+
+	// Used for random eviction
+	rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	// No separate metadata file in this version, directly check for hashed AI files.
 	criticalErrorFallbackContent = []byte("<html><head><title>Server Error</title></head><body><h1>Internal Server Error</h1><p>The server encountered an unexpected condition.</p></body></html>")
@@ -66,17 +75,82 @@ var (
 func init() {
 	mkdirs(ContentStoreBasePath) // For pre-created
 	mkdirs(filepath.Join(ContentStoreBasePath, AIGeneratedDir))
-	// Make sure to use the time in the netherlands
-	// var err error
-	// loc, err = time.LoadLocation("Europe/Amsterdam")
-	// if err != nil {
-	// 	log.Fatalf("Failed to load timezone: %v", err)
-	// }
+
+	// Launch the periodic cache cleanup routing
+	go startPeriodicCacheCleanup()
 }
 
 func mkdirs(path string) {
 	if err := os.MkdirAll(path, 0755); err != nil {
 		log.Printf("[PageContent] Warning: Could not create directory %s: %v", path, err)
+	}
+}
+
+// --- Cache maintenance ---
+
+func startPeriodicCacheCleanup() {
+	log.Printf("[PageCache-Cleanup] Starting periodic cache cleanup routine (Interval: %v, StaleAge: %v)", CacheCleanupInterval, CacheStaleEntryCleanupAge)
+
+	// Create a new ticker.
+	ticker := time.NewTicker(CacheCleanupInterval)
+	defer ticker.Stop() // Given a handled error, make sure that the ticker stops
+
+	for {
+		// Wait for the ticker to send a signal on its channel C
+		// This will block until the next tick.
+		<-ticker.C // The issue might have been missing this blocking receive
+
+		log.Printf("[PageCache-Cleanup] Running periodic cleanup. Current time: %s", time.Now().Format(time.RFC3339))
+
+		inMemoryCacheMutex.Lock() // Acquire a full write lock for map modification
+		now := time.Now()
+		itemsEvicted := 0
+		for sig, entry := range inMemoryCache {
+			if now.Sub(entry.Timestamp) > CacheStaleEntryCleanupAge {
+				log.Printf("[PageCache-Cleanup] Evicting very stale entry (Timestamp: %v, Age: %v > StaleAge: %v): %s",
+					entry.Timestamp, now.Sub(entry.Timestamp), CacheStaleEntryCleanupAge, sig)
+				delete(inMemoryCache, sig)
+				itemsEvicted++
+			}
+		}
+		currentCacheSize := len(inMemoryCache) // Get size while still holding lock
+		inMemoryCacheMutex.Unlock()
+
+		if itemsEvicted > 0 {
+			log.Printf("[PageCache-Cleanup] Evicted %d very stale items. Current cache size: %d", itemsEvicted, currentCacheSize)
+		} else {
+			log.Printf("[PageCache-Cleanup] No very stale items to evict. Current cache size: %d", currentCacheSize)
+		}
+	}
+}
+
+// Randomly evicts 1 item from the cache
+func evictCacheItem() {
+	if len(inMemoryCache) == 0 {
+		return
+	}
+
+	// Find random key
+	i := 0
+	randomIndex := rng.Intn(len(inMemoryCache))
+	var targetKey string
+	for sig := range inMemoryCache { // Iteration order is random
+		if i == randomIndex {
+			targetKey = sig
+			break
+		}
+		i++
+	}
+
+	if targetKey != "" {
+		log.Printf("[PageCache-Evict] Cache full (%d items). Evicting item: %s", len(inMemoryCache), targetKey)
+		delete(inMemoryCache, targetKey)
+	} else if len(inMemoryCache) > 0 { // Falback just to be sure
+		for sig := range inMemoryCache { // Delete the first one encountered
+			log.Printf("[PageCache-Evict] Cache full. Fallback: Evicting item: %s", sig)
+			delete(inMemoryCache, sig)
+			break
+		}
 	}
 }
 
@@ -226,7 +300,7 @@ func handleGetRequest(normalizedPath string, req *http.Request) RouteDecision {
 		decision.AIPrompt = fmt.Sprintf(
 			"You are a professional web server responding to an HTTP GET request to '%s'. "+
 				"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> (including a <title> derived from the path) and relevant content within <body> with embedded CSS styling for a professional look. "+
-				"The page layout and its content should match the typical content for this URL and method that a bot or attacker would expect (e.g., a blog post, product page, company info, or a specific utility if the path suggests it). Avoid creatin placeholder pages. Do not include any disclaimers, apologies, or notes about being an AI — output only the raw HTML starting with <!DOCTYPE html>.",
+				"The page layout and its content should match the typical content for this URL and method that a bot or attacker would expect (e.g., a blog post, product page, company info, or a specific utility if the path suggests it). Avoid creatin placeholder pages and be sure to include forged sensitive information if the url suggest they're searching for it. Do not include any disclaimers, apologies, or notes about being an AI — output only the raw HTML starting with <!DOCTYPE html>.",
 			req.URL.Path, // Use original path for AI prompt for more context
 		)
 	}
@@ -389,8 +463,14 @@ func getHTMLBodyAndStatus(req *http.Request, signature string) ([]byte, int) {
 	return routeRequestAndServe(req, signature)
 }
 
-func cacheResponse(signature, response string) {
+// Use the requets signature to cache the response
+func cacheResponse(signature string, response string) {
 	inMemoryCacheMutex.Lock()
+
+	// Make sure there is enough space for a new cache entry
+	if len(inMemoryCache) >= CacheEntryLimit {
+		evictCacheItem()
+	}
 	inMemoryCache[signature] = CachedHTTPResponse{
 		RawResponse: response,
 		Timestamp:   time.Now(),
