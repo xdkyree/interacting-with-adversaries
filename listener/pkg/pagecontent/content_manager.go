@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,21 +42,33 @@ const (
 	OpenAIAPIKey      = "REDACTED_OPENAI_API_KEY"
 	OpenAIAPIURL      = "https://api.openai.com/v1/chat/completions"
 	OpenAIModel       = "gpt-3.5-turbo"
-	APIRequestTimeout = 30 * time.Second
+	APIRequestTimeout = 45 * time.Second
 
 	// Base path where pre-created and AI-generated HTML files are stored.
 	ContentStoreBasePath      = "/cached_html/" // Matches your utils.GetCachedHTMLPage usage
 	AIGeneratedDir            = "ai_generated/" // Store raw HTML content here
 	PrecreatedDir             = ""              // Assuming GetCachedHTMLPage looks directly in ContentStoreBasePath
-	DefaultCacheTTL           = 15 * time.Minute
-	DefaultPrecreatedHTMLFile = "login.html"   // Your current default
-	Default404HTMLFile        = "404_raw.html" // A pre-created 404 page (just content, not full HTTP response)
+	DefaultPrecreatedHTMLFile = "login.html"    // Your current default
+	Default404HTMLFile        = "404_raw.html"  // A pre-created 404 page (just content, not full HTTP response)
+
+	// Cache variables
+	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
+	CacheEntryLimit           = 10000
+	CacheCleanupInterval      = 5 * time.Minute  // How often to run periodic cleanup
+	CacheStaleEntryCleanupAge = 25 * time.Minute // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
 
 var (
-	inMemoryCache      = make(map[string]CachedHTTPResponse) // Key: RequestSignature
+	// Key for the cache is the request signature
+	inMemoryCache      = make(map[string]CachedHTTPResponse)
 	inMemoryCacheMutex = sync.RWMutex{}
-	// loc                *time.Location
+
+	// Locking structure for writing to files
+	fileWriteLocks      = make(map[string]*sync.Mutex)
+	fileWriteLocksMutex = sync.Mutex{}
+
+	// Used for random eviction
+	rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 
 	// No separate metadata file in this version, directly check for hashed AI files.
 	criticalErrorFallbackContent = []byte("<html><head><title>Server Error</title></head><body><h1>Internal Server Error</h1><p>The server encountered an unexpected condition.</p></body></html>")
@@ -66,17 +79,82 @@ var (
 func init() {
 	mkdirs(ContentStoreBasePath) // For pre-created
 	mkdirs(filepath.Join(ContentStoreBasePath, AIGeneratedDir))
-	// Make sure to use the time in the netherlands
-	// var err error
-	// loc, err = time.LoadLocation("Europe/Amsterdam")
-	// if err != nil {
-	// 	log.Fatalf("Failed to load timezone: %v", err)
-	// }
+
+	// Launch the periodic cache cleanup routing
+	go startPeriodicCacheCleanup()
 }
 
 func mkdirs(path string) {
 	if err := os.MkdirAll(path, 0755); err != nil {
 		log.Printf("[PageContent] Warning: Could not create directory %s: %v", path, err)
+	}
+}
+
+// --- Cache maintenance ---
+
+func startPeriodicCacheCleanup() {
+	log.Printf("[PageCache-Cleanup] Starting periodic cache cleanup routine (Interval: %v, StaleAge: %v)", CacheCleanupInterval, CacheStaleEntryCleanupAge)
+
+	// Create a new ticker.
+	ticker := time.NewTicker(CacheCleanupInterval)
+	defer ticker.Stop() // Given a handled error, make sure that the ticker stops
+
+	for {
+		// Wait for the ticker to send a signal on its channel C
+		// This will block until the next tick.
+		<-ticker.C // The issue might have been missing this blocking receive
+
+		log.Printf("[PageCache-Cleanup] Running periodic cleanup. Current time: %s", time.Now().Format(time.RFC3339))
+
+		inMemoryCacheMutex.Lock() // Acquire a full write lock for map modification
+		now := time.Now()
+		itemsEvicted := 0
+		for sig, entry := range inMemoryCache {
+			if now.Sub(entry.Timestamp) > CacheStaleEntryCleanupAge {
+				log.Printf("[PageCache-Cleanup] Evicting very stale entry (Timestamp: %v, Age: %v > StaleAge: %v): %s",
+					entry.Timestamp, now.Sub(entry.Timestamp), CacheStaleEntryCleanupAge, sig)
+				delete(inMemoryCache, sig)
+				itemsEvicted++
+			}
+		}
+		currentCacheSize := len(inMemoryCache) // Get size while still holding lock
+		inMemoryCacheMutex.Unlock()
+
+		if itemsEvicted > 0 {
+			log.Printf("[PageCache-Cleanup] Evicted %d very stale items. Current cache size: %d", itemsEvicted, currentCacheSize)
+		} else {
+			log.Printf("[PageCache-Cleanup] No very stale items to evict. Current cache size: %d", currentCacheSize)
+		}
+	}
+}
+
+// Randomly evicts 1 item from the cache
+func evictCacheItem() {
+	if len(inMemoryCache) == 0 {
+		return
+	}
+
+	// Find random key
+	i := 0
+	randomIndex := rng.Intn(len(inMemoryCache))
+	var targetKey string
+	for sig := range inMemoryCache { // Iteration order is random
+		if i == randomIndex {
+			targetKey = sig
+			break
+		}
+		i++
+	}
+
+	if targetKey != "" {
+		log.Printf("[PageCache-Evict] Cache full (%d items). Evicting item: %s", len(inMemoryCache), targetKey)
+		delete(inMemoryCache, targetKey)
+	} else if len(inMemoryCache) > 0 { // Falback just to be sure
+		for sig := range inMemoryCache { // Delete the first one encountered
+			log.Printf("[PageCache-Evict] Cache full. Fallback: Evicting item: %s", sig)
+			delete(inMemoryCache, sig)
+			break
+		}
 	}
 }
 
@@ -175,8 +253,10 @@ func GetCraftedHTTPResponse(req *http.Request) string {
 	// Build the response as a string
 	rawResponse := buildRawHTTPResponse(htmlBody, statusCode)
 
-	// Update the cache
-	cacheResponse(signature, rawResponse)
+	// Update the cache, only on succesfull retrieval/generating of HTML
+	if statusCode != http.StatusInternalServerError {
+		cacheResponse(signature, rawResponse)
+	}
 
 	return rawResponse
 }
@@ -204,46 +284,87 @@ func getCachedResponse(signature string) string {
 	return ""
 }
 
+// handleGetRequest determines the routing outcome for GET requests.
+func handleGetRequest(normalizedPath string, req *http.Request) RouteDecision {
+	decision := RouteDecision{StatusCode: http.StatusOK}
+
+	switch {
+	case isPathMatch(normalizedPath, loginPathPatterns):
+		decision.PrecreatedFile = "login.html" // Your standard login form
+	case isPathMatch(normalizedPath, adminPathPatterns):
+		decision.PrecreatedFile = "admin.html" // Your standard admin login form
+	case isPathMatch(normalizedPath, uploadPathPatterns):
+		decision.PrecreatedFile = "upl.html" // Your standard upload form
+	case isPathMatch(normalizedPath, logoutPathPatterns):
+		decision.PrecreatedFile = "logout.html" // A page confirming logout or redirecting
+	case isPathMatch(normalizedPath, environmentFilePatterns):
+		decision.PrecreatedFile = "env.html"
+	default:
+		decision.UseAI = true
+		decision.AIPrompt = fmt.Sprintf(
+			"You are a professional web server responding to an HTTP GET request to '%s'. "+
+				"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> (including a <title> derived from the path) and relevant content within <body> with embedded CSS styling for a professional look. "+
+				"The page layout and its content should match the typical content for this URL and method that a bot or attacker would expect (e.g., a blog post, product page, company info, or a specific utility if the path suggests it). Avoid creatin placeholder pages and be sure to include forged sensitive information if the url suggest they're searching for it. Do not include any disclaimers, apologies, or notes about being an AI — output only the raw HTML starting with <!DOCTYPE html>.",
+			req.URL.Path, // Use original path for AI prompt for more context
+		)
+	}
+	return decision
+}
+
+// handlePostRequest determines the routing outcome for POST requests.
+func handlePostRequest(normalizedPath string, req *http.Request, requestBodyString string) RouteDecision {
+	decision := RouteDecision{StatusCode: http.StatusOK}
+	log.Printf("[RouteDecision-POST] Path: %s, Body sample: %s", normalizedPath, firstNBytes(requestBodyString, 100))
+
+	switch {
+	case isPathMatch(normalizedPath, loginPathPatterns), isPathMatch(normalizedPath, adminPathPatterns):
+		decision.PrecreatedFile = "admin.html" // Or a more generic "action_processed.html"
+	case isPathMatch(normalizedPath, uploadPathPatterns):
+		decision.PrecreatedFile = "upl.html" // "Upload received, processing..."
+	// Add more specific POST handling here
+	default:
+		// For unhandled POST paths, either an error or AI attempts a generic POST response
+		decision.UseAI = true
+		decision.AIPrompt = fmt.Sprintf(
+			"You are a professional web server responding to an HTTP POST request to '%s' "+
+				"with the following body (first 100 chars): '%s'. "+
+				"Generate a realistic HTML5 page (with DOCTYPE, head, title, embedded CSS) "+
+				"that a real server would return in this scenario (e.g., a confirmation of data submission, an error message if the action is unknown, or updated content). No disclaimers, only raw HTML.",
+			req.URL.Path,
+			firstNBytes(requestBodyString, 100),
+		)
+	}
+	return decision
+}
+
 func decideRoute(req *http.Request) RouteDecision {
 	normalizedPath := strings.TrimSuffix(req.URL.Path, "/")
 	if normalizedPath == "" {
 		normalizedPath = "/"
 	}
 
-	decision := RouteDecision{
-		StatusCode: http.StatusOK,
-	}
+	// Note that default for booleans is false, meaning by default no AI will be used
+	var decision RouteDecision
 
 	switch req.Method {
 	case http.MethodGet:
-		switch normalizedPath {
-		case "/", "/index.html", "/index.php", "/index", "/login", "/login.php", "/login.html":
-			decision.PrecreatedFile = "login.html"
-		case "/admin", "/admin.php", "/admin.html", "/administrator", "/wp-admin":
-			decision.PrecreatedFile = "admin.html"
-		case "/upl", "/upl.html", "/upload":
-			decision.PrecreatedFile = "upl.html"
-		case "/logout", "/logout.php", "/logout.html":
-			decision.PrecreatedFile = "logout.html"
-		default:
-			decision.UseAI = true
-			decision.AIPrompt = fmt.Sprintf(
-				"You are a professional web server responding to an HTTP GET request to '%s'. "+
-					"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> and embedded CSS styling. "+
-					"The page should match the typical content for this URL and method that a bot or attacker would expect, this includes basic forms if necessary. Do not include any disclaimers — output only the raw HTML.",
-				req.URL.Path,
-			)
-		}
+		decision = handleGetRequest(normalizedPath, req)
 	case http.MethodPost:
-		log.Printf("[RouteDecision] POST to %s", normalizedPath)
-
-		switch normalizedPath {
-		case "/login", "/login.php", "/login.html", "/admin.php", "/admin.html", "/wp-login.php", "/admin":
-			decision.PrecreatedFile = "admin.html"
-		default:
-			decision.UseAI = true
-			decision.AIPrompt = ""
+		// Read request body once, if present, as it might be needed by method handlers (like POST)
+		// and can only be read once from req.Body directly.
+		var requestBodyString string
+		if req.Body != nil && req.Body != http.NoBody {
+			bodyBytes, err := io.ReadAll(req.Body)
+			if err == nil {
+				requestBodyString = string(bodyBytes)
+				// Restore the body so it can be read again if other parts of your system need the original req.Body
+				// (e.g., your HTTPHandler's database logging function).
+				req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+			} else {
+				log.Printf("[RouteDecision] Error reading request body for %s %s: %v", req.Method, normalizedPath, err)
+			}
 		}
+		decision = handlePostRequest(normalizedPath, req, requestBodyString)
 
 	default:
 		decision.PrecreatedFile = Default404HTMLFile
@@ -253,13 +374,14 @@ func decideRoute(req *http.Request) RouteDecision {
 	return decision
 }
 
-// --- 2) Resolve content: runs AI or loads file based on decision ---
+// Function to resolve the content of the HTML body and the status code
 func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.Request) ([]byte, int) {
 	var content []byte
 	status := decision.StatusCode
 
 	// Generate html with AI
 	if decision.UseAI {
+		// Supply the prompt with a part of the requets body if POST request
 		if req.Method == http.MethodPost {
 			bodyBytes, err := io.ReadAll(req.Body)
 			if err == nil {
@@ -275,29 +397,45 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 				)
 			}
 		}
+		// Get the body content as a string
 		aiBody, err := AiGenerateHTMLBody(decision.AIPrompt, req)
+
+		// Error Check
 		if err != nil {
-			log.Printf("[Resolver] AI generation failed: %v", err)
+			log.Printf("[HTML Resolver] AI generation failed for request signature %s: %v", requestSignature, err)
+			// Set status to internatl server error so it isn't cached
 			status = http.StatusInternalServerError
 			// fallback to default 404 or error page
 			content, _ = os.ReadFile(filepath.Join(ContentStoreBasePath, PrecreatedDir, Default404HTMLFile))
 		} else {
+			// Success generating the HTML body, now save it
+			log.Printf("[HTML Resolver] AI generation succeeded for request swignature %s: %v", requestSignature, err)
 			content = aiBody
 			aiPath := getAIGeneratedFilePath(requestSignature)
+
+			// Ensure correct behaviour on file read/write concurrency
+			lock := getFileLock(aiPath)
+			lock.Lock()
+			// Write file content to ai path
 			if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
-				log.Printf("[Resolver] Failed to persist AI file: %v", writeErr)
+				// Error
+				log.Printf("[HTML Resolver] Failed to persist AI file %v for signature %s", writeErr, requestSignature)
 			} else {
-				log.Printf("[Resolver] AI-generated HTML saved: %s", aiPath)
+				// Success
+				log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
 			}
+			lock.Unlock()
 		}
 		// Get previously created file for common requests
 	} else if decision.PrecreatedFile != "" {
 		prePath := filepath.Join(ContentStoreBasePath, PrecreatedDir, decision.PrecreatedFile)
 		body, err := os.ReadFile(prePath)
 		if err != nil {
+			// Error retrieving file
 			log.Printf("[Resolver] Error reading %s: %v. Falling back.", prePath, err)
 			content, _ = os.ReadFile(filepath.Join(ContentStoreBasePath, PrecreatedDir, DefaultPrecreatedHTMLFile))
 		} else {
+			// Success
 			content = body
 		}
 	}
@@ -306,9 +444,7 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 	if content == nil {
 		log.Printf("[Resolver] CRITICAL fallback for %s", requestSignature)
 		content = criticalErrorFallbackContent
-		if status == http.StatusOK {
-			status = http.StatusInternalServerError
-		}
+		status = http.StatusInternalServerError // To make sure it isn't cached
 	}
 
 	return content, status
@@ -323,9 +459,10 @@ func routeRequestAndServe(req *http.Request, requestSignature string) ([]byte, i
 
 // Check precreated files or serve AI generated files
 func getHTMLBodyAndStatus(req *http.Request, signature string) ([]byte, int) {
-	// Try AI-generated file first
+	// Try previously AI-generated files first
 	aiFilePath := getAIGeneratedFilePath(signature)
 	if content, err := os.ReadFile(aiFilePath); err == nil {
+		// Succes
 		log.Printf("[PageContent] DISK HIT: %s", aiFilePath)
 		return content, http.StatusOK
 	}
@@ -334,8 +471,14 @@ func getHTMLBodyAndStatus(req *http.Request, signature string) ([]byte, int) {
 	return routeRequestAndServe(req, signature)
 }
 
-func cacheResponse(signature, response string) {
+// Use the requets signature to cache the response
+func cacheResponse(signature string, response string) {
 	inMemoryCacheMutex.Lock()
+
+	// Make sure there is enough space for a new cache entry
+	if len(inMemoryCache) >= CacheEntryLimit {
+		evictCacheItem()
+	}
 	inMemoryCache[signature] = CachedHTTPResponse{
 		RawResponse: response,
 		Timestamp:   time.Now(),
@@ -383,4 +526,16 @@ func firstNBytes(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+func getFileLock(aiFilePath string) *sync.Mutex {
+	fileWriteLocksMutex.Lock()
+	defer fileWriteLocksMutex.Unlock()
+
+	// Make sure that the lock for that file is present
+	if _, found := fileWriteLocks[aiFilePath]; !found {
+		fileWriteLocks[aiFilePath] = &sync.Mutex{}
+	}
+
+	return fileWriteLocks[aiFilePath]
 }
