@@ -78,7 +78,17 @@ services:
             user_agent String,
             timestamp DateTime DEFAULT now()
           ) ENGINE = MergeTree()
-      ORDER BY (remote_addr)
+          ORDER BY (remote_addr)
+          CREATE TABLE IF NOT EXISTS views.http_requests2 (
+          method String,
+          url String,
+          headers String,
+          body String,
+          remote_addr String,
+          user_agent String,
+          timestamp DateTime
+        ) ENGINE = MergeTree()
+        ORDER BY (timestamp, remote_addr);
         ";
         echo "✅ ClickHouse setup complete!";
       '

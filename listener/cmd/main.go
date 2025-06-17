@@ -64,6 +64,8 @@ func main() {
 		}
 		database.EnsureHTTPRequestsTableExists(connection)
 		database.EnsureUploadsTableExists(connection)
+		database.EnsureHTTPRequestsTable2Exists(connection)
+
 		tcpQueue := make(chan models.TcpPacket, 10000)    // Use models package
 		httpQueue := make(chan models.HTTPRequest, 10000) // Use http requests
 		uploadQueue := make(chan models.UploadRequest, 100)
