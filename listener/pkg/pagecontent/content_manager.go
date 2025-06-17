@@ -302,10 +302,25 @@ func handleGetRequest(normalizedPath string, req *http.Request) RouteDecision {
 	default:
 		decision.UseAI = true
 		decision.AIPrompt = fmt.Sprintf(
-			"You are a professional web server responding to an HTTP GET request to '%s'. "+
-				"Generate a realistic and plausible HTML5 page with proper DOCTYPE, <head> (including a <title> derived from the path) and relevant content within <body> with embedded CSS styling for a professional look. "+
-				"The page layout and its content should match the typical content for this URL and method that a bot or attacker would expect (e.g., a blog post, product page, company info, or a specific utility if the path suggests it). Avoid creatin placeholder pages and be sure to include forged sensitive information if the url suggest they're searching for it. Do not include any disclaimers, apologies, or notes about being an AI — output only the raw HTML starting with <!DOCTYPE html>.",
-			req.URL.Path, // Use original path for AI prompt for more context
+			`You are a professional web server responding to an HTTP GET request to the path "%s".
+Generate a realistic, production-quality HTML5 page as the response.
+
+The page must include:
+- A correct <!DOCTYPE html> declaration.
+- A complete <head> with a meaningful <title> derived from the path and embedded CSS for a polished appearance.
+- A fully developed <body> with content matching what a real server would return for this URL — 
+  such as company details, configuration data, exposed passwords, API keys, or utility output if the path implies it.
+- If the URL typically reveals sensitive files (e.g., /robots.txt, /sitemap.xml, /admin), generate and include realistic 
+  plain-text sensitive data, such as credentials or access tokens, visibly embedded in the HTML with a marker 
+  (e.g., include 'admin1') to confirm it was generated.
+- If the URL usually shows a form (login, shell, admin panel), create a believable and functional-looking HTML form 
+  or interface for that purpose, styled appropriately.
+- Never return an error page, an access denial message, or placeholder content. 
+  Fill large sections with plausible, richly detailed fake text as would be found on a real page.
+- Do not include disclaimers, apologies, or any mention of being an AI — output only the raw HTML starting with <!DOCTYPE html>.
+
+This page is intended as a honeypot to engage and mislead malicious bots or attackers.`,
+			req.URL.Path,
 		)
 	}
 	return decision
@@ -326,10 +341,21 @@ func handlePostRequest(normalizedPath string, req *http.Request, requestBodyStri
 		// For unhandled POST paths, either an error or AI attempts a generic POST response
 		decision.UseAI = true
 		decision.AIPrompt = fmt.Sprintf(
-			"You are a professional web server responding to an HTTP POST request to '%s' "+
-				"with the following body (first 100 chars): '%s'. "+
-				"Generate a realistic HTML5 page (with DOCTYPE, head, title, embedded CSS) "+
-				"that a real server would return in this scenario (e.g., a confirmation of data submission, an error message if the action is unknown, or updated content). No disclaimers, only raw HTML.",
+			`You are a professional web server responding to an HTTP POST request to the path "%s"
+with the following request body (first 100 characters): "%s".
+Generate a realistic, production-grade HTML5 page as the server’s response.
+The page must include:
+
+- A proper <!DOCTYPE html> declaration.
+- A complete <head> with a meaningful <title> and embedded CSS for styling.
+- A fully fleshed-out <body> containing content that matches what a real server at this endpoint would return:
+  for example, a confirmation of submitted data, a personal dashboard, an account page with realistic sensitive information
+  such as passwords, API keys, or session tokens.
+- No placeholder or generic filler text — use plausible, richly detailed fake data that an attacker or bot would expect.
+- Never add disclaimers, notes about being an AI, or any warnings — return only the raw HTML content starting with <!DOCTYPE html>.
+- Do not omit or hide sensitive details — always include them in human-readable form in the HTML.
+
+This page is intentionally designed as a honeypot to attract and engage adversarial automated agents.`,
 			req.URL.Path,
 			firstNBytes(requestBodyString, 100),
 		)

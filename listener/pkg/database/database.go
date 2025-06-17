@@ -176,6 +176,24 @@ func EnsureHTTPRequestsTableExists(conn driver.Conn) error {
 	return conn.Exec(ctx, query)
 }
 
+// Makes sure that the secondary table for http requests exists, used for comparison of results of new version
+func EnsureHTTPRequestsTable2Exists(conn driver.Conn) error {
+	ctx := context.Background()
+	query := `
+		CREATE TABLE IF NOT EXISTS http_requests2 (
+			method String,
+			url String,
+			headers String,
+			body String,
+			remote_addr String,
+			user_agent String,
+			timestamp DateTime DEFAULT now(),
+		) ENGINE = MergeTree()
+		ORDER BY (timestamp, remote_addr)
+	`
+	return conn.Exec(ctx, query)
+}
+
 func EnsureUploadsTableExists(conn driver.Conn) error {
 	ctx := context.Background()
 	query := `
@@ -194,12 +212,15 @@ func EnsureUploadsTableExists(conn driver.Conn) error {
 
 // EnsureHTTPRequestsTableExists prepares a batch for inserting HTTP requests
 func PrepareHTTPRequestsBatch(conn driver.Conn) (driver.Batch, error) {
+	/*
+		SET TO SAVE PACKETS TO http_requests2
+	*/
 	ctx := context.Background()
 	log.Printf("Preparing HTTP requests batch for database...")
 	return conn.PrepareBatch(ctx, `
-	INSERT INTO http_requests
-	(method, url, headers, body, remote_addr, user_agent)
-	VALUES (?, ?, ?, ?, ?, ?)
+	INSERT INTO http_requests2
+	(method, url, headers, body, remote_addr, user_agent, timestamp)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
 `)
 }
 
@@ -209,6 +230,9 @@ func PrepareUploadBatch(conn driver.Conn) (driver.Batch, error) {
 }
 
 func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
+	/*
+		SET TO SAVE PACKETS TO http_requests2
+	*/
 	batch, err := PrepareHTTPRequestsBatch(conn)
 	if err != nil {
 		log.Panicf("Failed to prepare HTTP requests batch: %v", err)
@@ -254,6 +278,7 @@ func SaveHTTPRequests(conn driver.Conn, responsequeue chan models.HTTPRequest) {
 					request.Body,
 					request.RemoteAddr,
 					request.UserAgent,
+					request.TimeStamp,
 				)
 				if err != nil {
 					log.Printf("ERROR in batching HTTP request: %v", err)
