@@ -51,10 +51,10 @@ const (
 	Default404HTMLFile        = "404_raw.html"  // A pre-created 404 page (just content, not full HTTP response)
 
 	// Cache variables
-	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
+	DefaultCacheTTL           = 3 * time.Hour // How long an entry lives
 	CacheEntryLimit           = 100000
 	CacheCleanupInterval      = 5 * time.Minute // How often to run periodic cleanup
-	CacheStaleEntryCleanupAge = 24 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
+	CacheStaleEntryCleanupAge = 12 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
 
 var (
