@@ -53,7 +53,7 @@ const (
 
 	// Cache variables
 	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
-	CacheEntryLimit           = 20000
+	CacheEntryLimit           = 100000
 	CacheCleanupInterval      = 5 * time.Minute // How often to run periodic cleanup
 	CacheStaleEntryCleanupAge = 24 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
@@ -300,6 +300,10 @@ func handleGetRequest(normalizedPath string, req *http.Request) RouteDecision {
 		decision.PrecreatedFile = "logout.html" // A page confirming logout or redirecting
 	case isPathMatch(normalizedPath, environmentFilePatterns):
 		decision.PrecreatedFile = "env.html"
+	case isPathMatch(normalizedPath, formPathPatterns):
+		decision.PrecreatedFile = "form.html"
+	case isPathMatch(normalizedPath, gitPathPatterns):
+		decision.PrecreatedFile = "git.html"
 	default:
 		decision.UseAI = true
 		decision.AIPrompt = fmt.Sprintf(
@@ -319,7 +323,7 @@ The page must include:
 - Never return an error page, an access denial message, or placeholder content. 
   Fill large sections with plausible, richly detailed fake text as would be found on a real page.
 - Do not include disclaimers, apologies, or any mention of being an AI — output only the raw HTML starting with <!DOCTYPE html>.
-
+- If the page contains a button or link, always forward it to /admin or /login.
 This page is intended as a honeypot to engage and mislead malicious bots or attackers.`,
 			req.URL.Path,
 		)

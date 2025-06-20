@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>.git/config</title>
+    <style>
+        body {
+            background-color: #fff;
+            color: #000;
+            font-family: monospace;
+            white-space: pre;
+            padding: 20px;
+        }
+    </style>
+</head>
+<body>
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates = true
+	ignorecase = true
+
+[user]
+	name = Internal Dev
+	email = dev-internal@example.corp
+
+[remote "origin"]
+	url = https://user:ghp_fakeToken1234567890abcdef@github.com/example/secret-repo.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+
+[credential]
+	helper = store
+</body>
+</html>
