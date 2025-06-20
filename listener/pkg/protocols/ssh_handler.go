@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"synackspoofer/pkg/models"
-	"synackspoofer/pkg/utils"
 
 	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/ssh"
@@ -231,9 +230,9 @@ func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 		if response == nil {
 			return fmt.Errorf("failed to craft SYN-ACK response")
 		}
+
 		packetQueue <- response
 		return nil
-
 	} else if tcp.ACK && len(tcp.Payload) > 0 {
 		session := h.getOrCreateSession(sessionID)
 		h.handleSSHDataFromACK(packet, ip, tcp, packetQueue, session)
@@ -323,7 +322,6 @@ func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv
 					sshMessage := completePacket[4:]
 
 					// Process the complete SSH message
-					h.extractAndRecordSSHCommands(ip, tcp, sshMessage, session)
 					h.parseSSHMessage(packet, sshMessage, ip, tcp, packetQueue, session)
 
 					// Remove the processed packet from buffer
@@ -334,126 +332,6 @@ func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv
 				}
 			}
 		}
-	}
-}
-
-// extractAndRecordSSHCommands extracts SSH commands from packets and saves them to database
-func (h *SSHHandler) extractAndRecordSSHCommands(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte, session *SSHSession) {
-	if len(sshPayload) < 1 {
-		return
-	}
-
-	messageType := sshPayload[0]
-
-	switch messageType {
-	case sshMsgChannelData: // SSH_MSG_CHANNEL_DATA - contains actual commands
-		h.handleChannelData(ip, tcp, sshPayload, session)
-	case sshMsgChannelRequest: // SSH_MSG_CHANNEL_REQUEST - might contain exec requests
-		h.handleChannelRequest(ip, tcp, sshPayload, session)
-	}
-}
-
-// handleChannelData processes SSH_MSG_CHANNEL_DATA messages
-func (h *SSHHandler) handleChannelData(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte, session *SSHSession) {
-	if len(sshPayload) >= 9 {
-		dataLength := binary.BigEndian.Uint32(sshPayload[5:9])
-
-		if len(sshPayload) >= int(9+dataLength) {
-			commandData := string(sshPayload[9 : 9+dataLength])
-
-			if h.isValidCommand(commandData) {
-				h.saveSSHPacketToDatabase(ip, tcp, commandData, session)
-				log.Printf("[SSH Command] Session %s: %s -> %s: %s", session.sessionID, ip.SrcIP.String(), ip.DstIP.String(), commandData)
-			}
-		}
-	}
-}
-
-// handleChannelRequest processes SSH_MSG_CHANNEL_REQUEST messages
-func (h *SSHHandler) handleChannelRequest(ip *layers.IPv4, tcp *layers.TCP, sshPayload []byte, session *SSHSession) {
-	if len(sshPayload) >= 13 {
-		requestTypeLength := binary.BigEndian.Uint32(sshPayload[5:9])
-
-		if len(sshPayload) >= int(9+requestTypeLength) {
-			requestType := string(sshPayload[9 : 9+requestTypeLength])
-
-			if requestType == "exec" {
-				commandStart := 9 + requestTypeLength + 1
-
-				if len(sshPayload) >= int(commandStart+4) {
-					commandLength := binary.BigEndian.Uint32(sshPayload[commandStart : commandStart+4])
-
-					if len(sshPayload) >= int(commandStart+4+commandLength) {
-						command := string(sshPayload[commandStart+4 : commandStart+4+commandLength])
-						h.saveSSHPacketToDatabase(ip, tcp, command, session)
-						log.Printf("[SSH Exec] Session %s: %s -> %s: %s", session.sessionID, ip.SrcIP.String(), ip.DstIP.String(), command)
-					}
-				}
-			}
-		}
-	}
-}
-
-// isValidCommand checks if the extracted data looks like a valid command
-func (h *SSHHandler) isValidCommand(data string) bool {
-	if len(data) == 0 || len(data) > 1000 {
-		return false
-	}
-
-	printableChars := 0
-	for _, char := range data {
-		if char >= 32 && char <= 126 {
-			printableChars++
-		}
-	}
-
-	return float64(printableChars)/float64(len(data)) > 0.7
-}
-
-// saveSSHPacketToDatabase saves the actual SSH packet with extracted command to database
-func (h *SSHHandler) saveSSHPacketToDatabase(ip *layers.IPv4, tcp *layers.TCP, command string, session *SSHSession) {
-	if h.dbQueue != nil {
-		tcppacket := models.TcpPacket{
-			IpPacket: models.IpPacket{
-				Packet: models.Packet{
-					Timestamp: time.Now().UnixNano() / 1000000,
-				},
-				SrcIP:      utils.Ip2int(ip.SrcIP),
-				DstIP:      utils.Ip2int(ip.DstIP),
-				Protocol:   uint8(ip.Protocol),
-				IHL:        ip.IHL,
-				TOS:        ip.TOS,
-				Length:     ip.Length,
-				IpId:       ip.Id,
-				Flags:      uint8(ip.Flags),
-				FragOffset: ip.FragOffset,
-				TTL:        ip.TTL,
-				Checksum:   ip.Checksum,
-			},
-			SrcPort:     uint16(tcp.SrcPort),
-			DstPort:     uint16(tcp.DstPort),
-			Seq:         tcp.Seq,
-			Ack:         tcp.Ack,
-			DataOffset:  tcp.DataOffset,
-			SYN:         tcp.SYN,
-			ACK:         tcp.ACK,
-			RST:         tcp.RST,
-			FIN:         tcp.FIN,
-			PSH:         tcp.PSH,
-			URG:         tcp.URG,
-			ECE:         tcp.ECE,
-			CWR:         tcp.CWR,
-			NS:          tcp.NS,
-			Window:      tcp.Window,
-			TCPChecksum: tcp.Checksum,
-			Urgent:      tcp.Urgent,
-			Payload:     command,
-		}
-
-		h.dbQueue <- tcppacket
-
-		session.lastCommand = command
-		session.lastCommandRecorded = true
 	}
 }
 
