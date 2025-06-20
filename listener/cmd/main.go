@@ -19,7 +19,7 @@ import (
 
 var packetQueue chan []byte
 
-const MaxPacketSize = 65536 // Maximum packet size
+const MaxPacketSize = 65536
 
 func main() {
 	app := cli.NewApp()
@@ -40,7 +40,6 @@ func main() {
 	app.Action = func(c *cli.Context) error {
 		interfaceName := c.String("interface")
 		serverAddrStr := c.String("subnet")
-		synspoofing := true
 
 		// Read SSH session timeout from environment variable
 		sessionTimeoutStr := os.Getenv("SSH_SESSION_TIMEOUT")
@@ -74,16 +73,17 @@ func main() {
 		go database.SaveHTTPRequests(connection, httpQueue) // Use database package
 		go database.SaveUploadRequests(connection, uploadQueue)
 
-		fmt.Println("Database connection set up!")
+		fmt.Println("Database connection set up")
 
 		// Initialize the SSH packet handler with timeout
 		log.Println("Initializing SSH packet handler")
 		sshHandler := protocols.NewSSHHandler(tcpQueue, sessionTimeout)
 		if sshHandler == nil {
-			log.Println("Failed to initialize SSH handler. Continuing without it.")
+			log.Println("Failed to initialize SSH handler")
 		} else {
-			log.Println("SSH packet handler initialized successfully.")
+			log.Println("SSH packet handler initialized successfully")
 		}
+
 		// Initialize the HTTP handler
 		httpHandler = protocols.NewHTTPHandler(httpQueue, uploadQueue)
 		if httpHandler == nil {
@@ -105,7 +105,7 @@ func main() {
 		}
 		defer handle.Close()
 
-		// create outbound thread
+		// Create outbound thread
 		packetQueue = make(chan []byte)
 		go sendthread(interfaceName, packetQueue)
 
@@ -125,41 +125,38 @@ func main() {
 			// Packet capture loop
 			packetSource := gopacket.NewPacketSource(handle, handle.LinkType())
 			for packet := range packetSource.Packets() {
-				log.Printf("Captured packet: %s", packet)
+				// Determine which handler should process this packet
+				handled := false
 
-				if synspoofing {
-					// Determine which handler should process this packet
-					handled := false
-
-					// Check if it's TCP traffic and handle SSH (port 22) or HTTP (port 80)
-					if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
-						if tcp, ok := tcpLayer.(*layers.TCP); ok {
-							switch tcp.DstPort {
-							case 22:
-								if sshHandler != nil {
-									if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
-										log.Printf("[Main Loop] Error handling SSH packet: %v", err)
-									}
-									handled = true
+				// Check if it's TCP traffic and handle SSH (port 22) or HTTP (port 80)
+				if tcpLayer := packet.Layer(layers.LayerTypeTCP); tcpLayer != nil {
+					if tcp, ok := tcpLayer.(*layers.TCP); ok {
+						switch tcp.DstPort {
+						case 22:
+							if sshHandler != nil {
+								if err := sshHandler.HandlePacket(packet, packetQueue); err != nil {
+									log.Printf("Error handling SSH packet: %v", err)
 								}
-							case 80:
-								if httpHandler != nil {
-									if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
-										log.Printf("[Main Loop] Error handling HTTP packet: %v", err)
-									}
-									handled = true
+								handled = true
+							}
+						case 80:
+							if httpHandler != nil {
+								if err := httpHandler.HandlePacket(packet, packetQueue); err != nil {
+									log.Printf("Error handling HTTP packet: %v", err)
 								}
+								handled = true
 							}
 						}
 					}
+				}
 
-					// If not handled by SSH handler, use TCP handler
-					if !handled {
-						if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
-							log.Printf("Error handling TCP packet by handler: %v", err)
-						}
+				// If not handled by dedicated handler, use TCP handler
+				if !handled {
+					if err := tcpHandler.HandlePacket(packet, packetQueue); err != nil {
+						log.Printf("Error handling TCP packet by handler: %v", err)
 					}
 				}
+
 				database.ProcessAndQueuePacketForDB(packet, tcpQueue, sshHandler)
 			}
 		}
@@ -171,6 +168,7 @@ func main() {
 	}
 }
 
+// sendthread handles outbound packet transmission from the packetQueue channel.
 func sendthread(interfaceName string, packetQueue chan []byte) {
 	log.Printf("Starting send thread on interface: %s", interfaceName)
 
