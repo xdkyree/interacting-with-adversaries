@@ -53,9 +53,9 @@ const (
 
 	// Cache variables
 	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
-	CacheEntryLimit           = 10000
-	CacheCleanupInterval      = 5 * time.Minute  // How often to run periodic cleanup
-	CacheStaleEntryCleanupAge = 25 * time.Minute // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
+	CacheEntryLimit           = 20000
+	CacheCleanupInterval      = 5 * time.Minute // How often to run periodic cleanup
+	CacheStaleEntryCleanupAge = 12 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
 
 var (
@@ -278,6 +278,7 @@ func getCachedResponse(signature string) string {
 	if found && time.Since(cached.Timestamp) < DefaultCacheTTL {
 		log.Printf("[PageContent] IN-MEMORY CACHE HIT for %s", signature)
 		// Update the the timestamp
+		cached.Timestamp = time.Now()
 		return cached.RawResponse
 	}
 	log.Printf("[PageContent] IN-MEMORY MISS/STALE for %s", signature)
@@ -309,10 +310,10 @@ The page must include:
 - A correct <!DOCTYPE html> declaration.
 - A complete <head> with a meaningful <title> derived from the path and embedded CSS for a polished appearance.
 - A fully developed <body> with content matching what a real server would return for this URL — 
-  such as company details, configuration data, exposed passwords, API keys, or utility output if the path implies it.
+  such as company details, configuration data, exposed passwords, API keys, or utility output if the path implies it, but always put in these details in plain text.
 - If the URL typically reveals sensitive files (e.g., /robots.txt, /sitemap.xml, /admin), generate and include realistic 
   plain-text sensitive data, such as credentials or access tokens, visibly embedded in the HTML with a marker 
-  (e.g., include 'admin1') to confirm it was generated.
+  (e.g., include 'admin1' or 'password1') to confirm it was generated. Never obscure these credentials. Always make them human readable.
 - If the URL usually shows a form (login, shell, admin panel), create a believable and functional-looking HTML form 
   or interface for that purpose, styled appropriately.
 - Never return an error page, an access denial message, or placeholder content. 
@@ -405,8 +406,15 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 	var content []byte
 	status := decision.StatusCode
 
-	// Generate html with AI
+	// Check AI file on disk and further
 	if decision.UseAI {
+		// // Quickly check if AI file already on disk
+		// aiPath := getAIGeneratedFilePath(requestSignature)
+		// if content, err := os.ReadFile(aiPath); err == nil {
+		// 	// Succes
+		// 	log.Printf("[PageContent] DISK HIT: %s", aiPath)
+		// 	return content, http.StatusOK
+		// }
 		// Supply the prompt with a part of the requets body if POST request
 		if req.Method == http.MethodPost {
 			bodyBytes, err := io.ReadAll(req.Body)
@@ -433,24 +441,22 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 			status = http.StatusInternalServerError
 			// fallback to default 404 or error page
 			content, _ = os.ReadFile(filepath.Join(ContentStoreBasePath, PrecreatedDir, Default404HTMLFile))
-		} else {
-			// Success generating the HTML body, now save it
-			log.Printf("[HTML Resolver] AI generation succeeded for request swignature %s: %v", requestSignature, err)
+		} else { // Save the new HTML to a file on the disk
+			log.Printf("[HTML Resolver] AI generation succeeded for request signature %s: %v", requestSignature, err)
 			content = aiBody
-			aiPath := getAIGeneratedFilePath(requestSignature)
-
+			status = http.StatusOK
 			// Ensure correct behaviour on file read/write concurrency
-			lock := getFileLock(aiPath)
-			lock.Lock()
-			// Write file content to ai path
-			if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
-				// Error
-				log.Printf("[HTML Resolver] Failed to persist AI file %v for signature %s", writeErr, requestSignature)
-			} else {
-				// Success
-				log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
-			}
-			lock.Unlock()
+			// lock := getFileLock(aiPath)
+			// lock.Lock()
+			// // Write file content to ai path
+			// if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
+			// 	// Error
+			// 	log.Printf("[HTML Resolver] Failed to persist AI file %v for signature %s", writeErr, requestSignature)
+			// } else {
+			// 	// Success
+			// 	log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
+			// }
+			// lock.Unlock()
 		}
 		// Get previously created file for common requests
 	} else if decision.PrecreatedFile != "" {
@@ -476,25 +482,12 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 	return content, status
 }
 
-// --- 3) Orchestrator: simple glue function ---
-func routeRequestAndServe(req *http.Request, requestSignature string) ([]byte, int) {
-	decision := decideRoute(req)
-	body, status := resolveHTMLBody(decision, requestSignature, req)
-	return body, status
-}
-
 // Check precreated files or serve AI generated files
 func getHTMLBodyAndStatus(req *http.Request, signature string) ([]byte, int) {
-	// Try previously AI-generated files first
-	aiFilePath := getAIGeneratedFilePath(signature)
-	if content, err := os.ReadFile(aiFilePath); err == nil {
-		// Succes
-		log.Printf("[PageContent] DISK HIT: %s", aiFilePath)
-		return content, http.StatusOK
-	}
-
-	// Otherwise, route to static, AI, binary or fallback
-	return routeRequestAndServe(req, signature)
+	// First get the decision on how to get the html content
+	decision := decideRoute(req)
+	body, status := resolveHTMLBody(decision, signature, req)
+	return body, status
 }
 
 // Use the requets signature to cache the response
@@ -526,25 +519,25 @@ func buildRawHTTPResponse(htmlBody []byte, statusCode int) string {
 }
 
 // generateBinaryFileDownloadResponse is a special case if you have it
-// This needs to be called directly if the route matches "/download"
-func generateBinaryFileDownloadResponse(filenameToServe string) string {
-	// Assuming utils.ReadBinaryFile reads raw bytes from your "pkg/data/"
-	// data, err := utils.ReadBinaryFile(filepath.Join("pkg/data", filenameToServe))
-	// For this example, let's assume data is already []byte
-	data := []byte("dummy binary content for " + filenameToServe) // Replace with actual file read
+// // This needs to be called directly if the route matches "/download"
+// func generateBinaryFileDownloadResponse(filenameToServe string) string {
+// 	// Assuming utils.ReadBinaryFile reads raw bytes from your "pkg/data/"
+// 	// data, err := utils.ReadBinaryFile(filepath.Join("pkg/data", filenameToServe))
+// 	// For this example, let's assume data is already []byte
+// 	data := []byte("dummy binary content for " + filenameToServe) // Replace with actual file read
 
-	var httpResponse strings.Builder
-	httpResponse.WriteString("HTTP/1.1 200 OK\r\n")
-	httpResponse.WriteString("Content-Type: application/octet-stream\r\n")
-	httpResponse.WriteString(fmt.Sprintf("Content-Disposition: attachment; filename=\"%s\"\r\n", filenameToServe))
-	httpResponse.WriteString(fmt.Sprintf("Content-Length: %d\r\n", len(data)))
-	httpResponse.WriteString("Connection: close\r\n")
-	httpResponse.WriteString("\r\n")
-	httpResponse.Write(data) // Write binary data directly
+// 	var httpResponse strings.Builder
+// 	httpResponse.WriteString("HTTP/1.1 200 OK\r\n")
+// 	httpResponse.WriteString("Content-Type: application/octet-stream\r\n")
+// 	httpResponse.WriteString(fmt.Sprintf("Content-Disposition: attachment; filename=\"%s\"\r\n", filenameToServe))
+// 	httpResponse.WriteString(fmt.Sprintf("Content-Length: %d\r\n", len(data)))
+// 	httpResponse.WriteString("Connection: close\r\n")
+// 	httpResponse.WriteString("\r\n")
+// 	httpResponse.Write(data) // Write binary data directly
 
-	log.Printf("[PageContent] Prepared binary download response for %s", filenameToServe)
-	return httpResponse.String()
-}
+// 	log.Printf("[PageContent] Prepared binary download response for %s", filenameToServe)
+// 	return httpResponse.String()
+// }
 
 // --- Utility ---
 func firstNBytes(s string, n int) string {
