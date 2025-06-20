@@ -76,13 +76,11 @@ type SSHCryptoData struct {
 
 // SSHSession represents an individual SSH connection session
 type SSHSession struct {
-	sessionID           string
-	lastActivity        time.Time
-	lastCommand         string
-	lastCommandRecorded bool
-	streamBuffer        []byte
-	handshake           SSHHandshakeData
-	crypto              SSHCryptoData
+	sessionID    string
+	lastActivity time.Time
+	streamBuffer []byte
+	handshake    SSHHandshakeData
+	crypto       SSHCryptoData
 }
 
 // SSHHandler implements ProtocolHandler for SSH packets with session management.
@@ -334,31 +332,6 @@ func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv
 			}
 		}
 	}
-}
-
-// GetLastRecordedCommand retrieves the last command recorded by the handler for any session
-func (h *SSHHandler) GetLastRecordedCommand() (string, bool) {
-	h.sessionsMutex.RLock()
-	defer h.sessionsMutex.RUnlock()
-
-	for _, session := range h.sessions {
-		if session.lastCommandRecorded {
-			return session.lastCommand, true
-		}
-	}
-	return "", false
-}
-
-// GetLastRecordedCommandForSession retrieves the last command for a specific session
-func (h *SSHHandler) GetLastRecordedCommandForSession(sessionID string) (string, bool) {
-	h.sessionsMutex.RLock()
-	defer h.sessionsMutex.RUnlock()
-
-	if session, exists := h.sessions[sessionID]; exists {
-		return session.lastCommand, session.lastCommandRecorded
-	}
-
-	return "", false
 }
 
 // craftSSHVersionResponse creates SSH version response with proper MAC addresses
