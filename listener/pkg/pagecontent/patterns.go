@@ -35,6 +35,30 @@ var logoutPathPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^/signout(\.(php|html|aspx?|jsp))?$`),
 }
 
+// Common patterns for general forms (e.g., contact, forms, surveys, input pages)
+var formPathPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^/form(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/forms?(/.*)?(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/contact(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/feedback(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/submit(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/survey(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/questionnaire(\.(php|html|aspx?|jsp))?$`),
+	regexp.MustCompile(`^/form-handler(\.(php|html|aspx?|jsp))?$`),
+}
+
+var gitPathPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^/\.git/config$`),
+	regexp.MustCompile(`(?i)^/\.git/HEAD$`),
+	regexp.MustCompile(`(?i)^/\.git/index$`),
+	regexp.MustCompile(`(?i)^/\.git/objects/.*`),
+	regexp.MustCompile(`(?i)^/\.git/info/.*`),
+	regexp.MustCompile(`(?i)^/\.git/logs/.*`),
+	regexp.MustCompile(`(?i)^/\.git/refs/.*`),
+	regexp.MustCompile(`(?i)^/\.git/packed-refs$`),
+}
+
+
 // For the .env file
 var environmentFilePatterns = []*regexp.Regexp{
 	// 1. Specifically for ".env" files with arbitrary extensions
