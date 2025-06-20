@@ -96,7 +96,6 @@ func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.Tc
 		ippacket.Protocol = uint8(ip.Protocol)
 		ippacket.Checksum = ip.Checksum
 
-		// Let's see the type of the packet
 		tcpLayer := packet.Layer(layers.LayerTypeTCP)
 
 		if tcpLayer != nil {
@@ -129,19 +128,7 @@ func ProcessAndQueuePacketForDB(packet gopacket.Packet, tcpQueue chan (models.Tc
 
 			// Handle payload
 			if (tcp.DstPort == 22 || tcp.SrcPort == 22) && len(tcp.Payload) > 0 {
-				commandUsedAsPayload := false
-				if sshHandler != nil {
-					if cmd, cmdOk := sshHandler.GetLastRecordedCommand(); cmdOk {
-						tcppacket.Payload = cmd
-						commandUsedAsPayload = true
-					}
-				}
-
-				if !commandUsedAsPayload {
-					// If no command was available from sshHandler, or sshHandler was nil,
-					// store the raw payload (likely encrypted SSH traffic or handshake data).
-					tcppacket.Payload = string(tcp.Payload)
-				}
+				tcppacket.Payload = string(tcp.Payload)
 			} else if len(tcp.Payload) > 0 {
 				tcppacket.Payload = b64.StdEncoding.EncodeToString(tcp.Payload)
 			} else {
