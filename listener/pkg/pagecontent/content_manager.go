@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	// "synackspoofer/pkg/utils" // If utils.GetCachedHTMLPage is still used for pre-created
 )
 
 // --- Structs ---
@@ -413,13 +412,6 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 
 	// Check AI file on disk and further
 	if decision.UseAI {
-		// // Quickly check if AI file already on disk
-		// aiPath := getAIGeneratedFilePath(requestSignature)
-		// if content, err := os.ReadFile(aiPath); err == nil {
-		// 	// Succes
-		// 	log.Printf("[PageContent] DISK HIT: %s", aiPath)
-		// 	return content, http.StatusOK
-		// }
 		// Supply the prompt with a part of the requets body if POST request
 		if req.Method == http.MethodPost {
 			bodyBytes, err := io.ReadAll(req.Body)
@@ -450,18 +442,6 @@ func resolveHTMLBody(decision RouteDecision, requestSignature string, req *http.
 			log.Printf("[HTML Resolver] AI generation succeeded for request signature %s: %v", requestSignature, err)
 			content = aiBody
 			status = http.StatusOK
-			// Ensure correct behaviour on file read/write concurrency
-			// lock := getFileLock(aiPath)
-			// lock.Lock()
-			// // Write file content to ai path
-			// if writeErr := os.WriteFile(aiPath, content, 0644); writeErr != nil {
-			// 	// Error
-			// 	log.Printf("[HTML Resolver] Failed to persist AI file %v for signature %s", writeErr, requestSignature)
-			// } else {
-			// 	// Success
-			// 	log.Printf("[ HTML Resolver] AI-generated HTML for signature %s saved: %s", requestSignature, aiPath)
-			// }
-			// lock.Unlock()
 		}
 		// Get previously created file for common requests
 	} else if decision.PrecreatedFile != "" {
@@ -522,27 +502,6 @@ func buildRawHTTPResponse(htmlBody []byte, statusCode int) string {
 	b.Write(htmlBody)
 	return b.String()
 }
-
-// generateBinaryFileDownloadResponse is a special case if you have it
-// // This needs to be called directly if the route matches "/download"
-// func generateBinaryFileDownloadResponse(filenameToServe string) string {
-// 	// Assuming utils.ReadBinaryFile reads raw bytes from your "pkg/data/"
-// 	// data, err := utils.ReadBinaryFile(filepath.Join("pkg/data", filenameToServe))
-// 	// For this example, let's assume data is already []byte
-// 	data := []byte("dummy binary content for " + filenameToServe) // Replace with actual file read
-
-// 	var httpResponse strings.Builder
-// 	httpResponse.WriteString("HTTP/1.1 200 OK\r\n")
-// 	httpResponse.WriteString("Content-Type: application/octet-stream\r\n")
-// 	httpResponse.WriteString(fmt.Sprintf("Content-Disposition: attachment; filename=\"%s\"\r\n", filenameToServe))
-// 	httpResponse.WriteString(fmt.Sprintf("Content-Length: %d\r\n", len(data)))
-// 	httpResponse.WriteString("Connection: close\r\n")
-// 	httpResponse.WriteString("\r\n")
-// 	httpResponse.Write(data) // Write binary data directly
-
-// 	log.Printf("[PageContent] Prepared binary download response for %s", filenameToServe)
-// 	return httpResponse.String()
-// }
 
 // --- Utility ---
 func firstNBytes(s string, n int) string {
