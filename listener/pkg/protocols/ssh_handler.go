@@ -68,8 +68,8 @@ type SSHCryptoData struct {
 	curve25519Public  [curve25519KeyLength]byte
 	sharedSecret      []byte // Shared secret K
 	exchangeHash      []byte // Exchange hash H (also used as session_id)
-	encKeyStoC        []byte // Encryption key (server-to-client)
-	macKeyStoC        []byte // MAC key (server-to-client)
+	encKeyStoC        []byte // Encryption key (server)
+	macKeyStoC        []byte // MAC key (server)
 	sequenceNumber    uint32 // Sequence number for MAC
 	newkeysExchanged  bool   // Flag to indicate newkeys stage completed
 }
@@ -156,7 +156,7 @@ func (h *SSHHandler) getOrCreateSession(sessionID string) *SSHSession {
 			lastActivity: time.Now(),
 			streamBuffer: make([]byte, 0),
 		}
-		session.handshake.vS = []byte("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1") // Without \r\n
+		session.handshake.vS = []byte("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1")
 
 		// Generate Curve25519 key pair for this session
 		privateKey := make([]byte, curve25519KeyLength)
@@ -224,7 +224,7 @@ func (h *SSHHandler) HandlePacket(packet gopacket.Packet, packetQueue chan []byt
 
 	sessionID := h.getSessionID(ip.SrcIP.String(), ip.DstIP.String(), uint16(tcp.SrcPort), uint16(tcp.DstPort))
 
-	// Handle SYN packets (initial connection attempt)
+	// Handle SYN packets
 	if tcp.SYN && !tcp.ACK {
 		response := h.craftSynAckResponse(packet, ip, tcp)
 		if response == nil {
@@ -302,6 +302,7 @@ func (h *SSHHandler) handleSSHDataFromACK(packet gopacket.Packet, ip *layers.IPv
 				log.Printf("Session %s - Stream buffer exceeded %d bytes, resetting buffer", session.sessionID, maxStreamBufferSize)
 				session.streamBuffer = make([]byte, 0)
 			}
+
 			session.streamBuffer = append(session.streamBuffer, payload...)
 
 			// Parse complete SSH packets from the buffer
@@ -565,7 +566,7 @@ func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layer
 	binary.BigEndian.PutUint32(hostKey[0:4], uint32(len(hostKeyBytes)))
 	copy(hostKey[4:], hostKeyBytes)
 
-	// Server's ephemeral public key (Q_S, Curve25519) - use session-specific key
+	// Server's ephemeral public key (Q_S, Curve25519)
 	serverPublicKey := make([]byte, 4+curve25519KeyLength)
 	binary.BigEndian.PutUint32(serverPublicKey[0:4], curve25519KeyLength)
 	copy(serverPublicKey[4:], session.crypto.curve25519Public[:])
@@ -631,7 +632,7 @@ func (h *SSHHandler) craftKexECDHReply(originalPacket gopacket.Packet, ip *layer
 
 	// Serialize the signature for SSH2_MSG_KEX_ECDH_REPLY
 	algorithmName := "ssh-ed25519"
-	rawSignature := signature.Blob[len(signature.Blob)-64:] // Ed25519 signature is 64 bytes
+	rawSignature := signature.Blob[len(signature.Blob)-64:]
 
 	sigField := make([]byte, 0)
 	algBytes := []byte(algorithmName)
@@ -728,7 +729,7 @@ func (h *SSHHandler) computeSessionKeys(session *SSHSession) error {
 
 // craftNewKeysResponse creates an SSH2_MSG_NEWKEYS response
 func (h *SSHHandler) craftNewKeysResponse(originalPacket gopacket.Packet, originalIP *layers.IPv4, originalTCP *layers.TCP, session *SSHSession) []byte {
-	payload := []byte{sshMsgNewKeys} // SSH2_MSG_NEWKEYS
+	payload := []byte{sshMsgNewKeys}
 
 	packet := h.wrapSSHPacket(payload)
 	session.crypto.newkeysExchanged = true
