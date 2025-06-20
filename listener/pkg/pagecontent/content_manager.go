@@ -22,8 +22,9 @@ import (
 // CachedHTTPResponse holds the complete raw HTTP response string (headers + body)
 // This is what your current HTTPHandler.sendHTMLPayload expects (after IP fragmentation).
 type CachedHTTPResponse struct {
-	RawResponse string    // Full "HTTP/1.1 200 OK\r\n...\r\n\r\n<html>...</html>"
-	Timestamp   time.Time // When this entry was put into the in-memory cache
+	RawResponse  string    // Full HTML text as string
+	Timestamp    time.Time // Lat time the entry was touched
+	TimeCreation time.Time
 }
 
 // --- 1) Routing decision: only logic, no I/O ---
@@ -51,7 +52,7 @@ const (
 	Default404HTMLFile        = "404_raw.html"  // A pre-created 404 page (just content, not full HTTP response)
 
 	// Cache variables
-	DefaultCacheTTL           = 3 * time.Hour // How long an entry lives
+	DefaultCacheTTL           = 6 * time.Hour // How long an entry lives
 	CacheEntryLimit           = 100000
 	CacheCleanupInterval      = 5 * time.Minute // How often to run periodic cleanup
 	CacheStaleEntryCleanupAge = 12 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
@@ -61,10 +62,6 @@ var (
 	// Key for the cache is the request signature
 	inMemoryCache      = make(map[string]CachedHTTPResponse)
 	inMemoryCacheMutex = sync.RWMutex{}
-
-	// Locking structure for writing to files
-	fileWriteLocks      = make(map[string]*sync.Mutex)
-	fileWriteLocksMutex = sync.Mutex{}
 
 	// Used for random eviction
 	rng = rand.New(rand.NewSource(time.Now().UnixNano()))
@@ -109,9 +106,9 @@ func startPeriodicCacheCleanup() {
 		now := time.Now()
 		itemsEvicted := 0
 		for sig, entry := range inMemoryCache {
-			if now.Sub(entry.Timestamp) > CacheStaleEntryCleanupAge {
-				log.Printf("[PageCache-Cleanup] Evicting very stale entry (Timestamp: %v, Age: %v > StaleAge: %v): %s",
-					entry.Timestamp, now.Sub(entry.Timestamp), CacheStaleEntryCleanupAge, sig)
+			if now.Sub(entry.TimeCreation) > CacheStaleEntryCleanupAge {
+				log.Printf("[PageCache-Cleanup] Evicting very stale entry (TimeCreation: %v, Age: %v > StaleAge: %v): %s",
+					entry.TimeCreation, now.Sub(entry.TimeCreation), CacheStaleEntryCleanupAge, sig)
 				delete(inMemoryCache, sig)
 				itemsEvicted++
 			}
@@ -484,8 +481,9 @@ func cacheResponse(signature string, response string) {
 		evictCacheItem()
 	}
 	inMemoryCache[signature] = CachedHTTPResponse{
-		RawResponse: response,
-		Timestamp:   time.Now(),
+		RawResponse:  response,
+		Timestamp:    time.Now(),
+		TimeCreation: time.Now(),
 	}
 	inMemoryCacheMutex.Unlock()
 	log.Printf("[PageContent] IN-MEMORY CACHE UPDATED for NEW ENTRY %s", signature)
@@ -509,16 +507,4 @@ func firstNBytes(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
-}
-
-func getFileLock(aiFilePath string) *sync.Mutex {
-	fileWriteLocksMutex.Lock()
-	defer fileWriteLocksMutex.Unlock()
-
-	// Make sure that the lock for that file is present
-	if _, found := fileWriteLocks[aiFilePath]; !found {
-		fileWriteLocks[aiFilePath] = &sync.Mutex{}
-	}
-
-	return fileWriteLocks[aiFilePath]
 }
