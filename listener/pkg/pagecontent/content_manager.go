@@ -55,7 +55,7 @@ const (
 	DefaultCacheTTL           = 15 * time.Minute // How long an entry lives
 	CacheEntryLimit           = 20000
 	CacheCleanupInterval      = 5 * time.Minute // How often to run periodic cleanup
-	CacheStaleEntryCleanupAge = 12 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
+	CacheStaleEntryCleanupAge = 24 * time.Hour  // Entries older than this get cleaned even if not at max size, even if they've exceeded their TTL
 )
 
 var (
@@ -102,7 +102,7 @@ func startPeriodicCacheCleanup() {
 	for {
 		// Wait for the ticker to send a signal on its channel C
 		// This will block until the next tick.
-		<-ticker.C // The issue might have been missing this blocking receive
+		<-ticker.C //
 
 		log.Printf("[PageCache-Cleanup] Running periodic cleanup. Current time: %s", time.Now().Format(time.RFC3339))
 
