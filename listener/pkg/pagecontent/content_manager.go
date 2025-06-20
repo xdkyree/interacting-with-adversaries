@@ -323,7 +323,8 @@ The page must include:
 - Never return an error page, an access denial message, or placeholder content. 
   Fill large sections with plausible, richly detailed fake text as would be found on a real page.
 - Do not include disclaimers, apologies, or any mention of being an AI — output only the raw HTML starting with <!DOCTYPE html>.
-- If the page contains a button or link, always forward it to /admin or /login, and show where they came from in the query string (e.g., ?from=%s).
+- If the page contains a button or link, always forward it to /admin or /login, and always add where they came from in the query string of the forwarded URL (e.g., ?from={previous url}).
+  So for any button or link, always add a query parameter like ?from=%s to the URL.
 This page is intended as a honeypot to engage and mislead malicious bots or attackers.`,
 			req.URL.Path,
 		)
