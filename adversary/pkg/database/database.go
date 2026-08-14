@@ -34,7 +34,7 @@ var (
 
 // Connect establishes a connection to the ClickHouse database.
 func Connect() (driver.Conn, error) {
-	// Get database configuration from environment variables with defaults
+	// Get database configuration from environment variables.
 	dbHost := os.Getenv("DATABASE_HOST")
 	if dbHost == "" {
 		dbHost = "clickhouse"
@@ -51,13 +51,9 @@ func Connect() (driver.Conn, error) {
 	}
 
 	dbUser := os.Getenv("DATABASE_USER")
-	if dbUser == "" {
-		dbUser = "hackinglab"
-	}
-
 	dbPassword := os.Getenv("DATABASE_PASSWORD")
-	if dbPassword == "" {
-		dbPassword = "password"
+	if dbUser == "" || dbPassword == "" {
+		return nil, fmt.Errorf("DATABASE_USER and DATABASE_PASSWORD are required")
 	}
 
 	// Create a ClickHouse connection
